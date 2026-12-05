@@ -1,8 +1,6 @@
 # Cipher Cracker Toolkit (CCT)
 
-A comprehensive, powerful command-line toolkit for classical cryptanalysis, cipher breaking, and automated brute-forcing. Designed for cryptography enthusiasts. 
-
-![License](https://img.shields.io/badge/License-MIT-green.svg)
+An open source comprehensive, powerful command-line toolkit for classical cryptanalysis, cipher breaking, and automated brute-forcing. Designed for cryptography enthusiasts. 
 
 <img width="1601" height="515" alt="image" src="https://github.com/user-attachments/assets/d773e34b-7c4e-4fa2-bfe6-9c301f5c7533" />
 
@@ -238,7 +236,7 @@ The annealing solvers maximise mean n-gram log score × letter-entropy^0.5 (the 
 
 1. Clone the repository to your local machine:
    ```bash
-   git clone [https://github.com/Dani-Navarr0/Cipher-Cracker-Toolkit-CCT-.git](https://github.com/Dani-Navarr0/Cipher-Cracker-Toolkit-CCT-.git)
+   git clone (https://github.com/Dani-Navarr0/Cipher-Cracker-Toolkit-CCT-.git)
    ```
 2. Install zig's C compiler and build the C engines (needed once per machine; the solvers do not run without them):
    ```bash
