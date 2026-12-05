@@ -2,26 +2,9 @@
 
 An open source comprehensive, powerful command-line toolkit for classical cryptanalysis, cipher breaking, and automated brute-forcing. Designed for cryptography enthusiasts. 
 
-<img width="1601" height="515" alt="image" src="https://github.com/user-attachments/assets/d773e34b-7c4e-4fa2-bfe6-9c301f5c7533" />
+<img width="1534" height="675" alt="image" src="https://github.com/user-attachments/assets/1f5ed6a2-2b08-471b-a8dd-0981b83fe34b" />
 
 ## Features
-
-CCT is an interactive terminal launcher (menu v2.1). The tools are grouped in the order you attack an unknown cipher, numbered by tens:
-
-| Block | Tools |
-|---|---|
-| Start here | C set the session ciphertext, 1 Unknown Cipher Analyzer, 2 Index of Coincidence, 3 Frequency Analysis, 4 Kasiski, 5 Friedman |
-| 1x Monoalphabetic | 11 Caesar, 12 Affine, 13 Substitution Solver, 14 Word Pattern Attack |
-| 2x Periodic key | 21 Vigenère Auto-Solver, 22 Vigenère Workbench, 23 Beaufort, 24 Porta, 25 Gronsfeld, 26 Quagmire I-III |
-| 3x Aperiodic / long key | 31 Autokey, 32 Running Key, 33 Crib Dragging, 34 Gromark Solver |
-| 4x Transposition | 41 Rail Fence, 42 Scytale, 43 Routes & Irregular, 44 Column-Order Solver, 45 Keyed & Double Columnar |
-| 5x Polygraphic & Bifid | 51 Playfair, 52 Four-Square, 53 Bifid / Trifid Solver, 54 Hill |
-| 6x Two layers & cribs | 61 Two-Layer Solver, 62 Crib Columnar Search |
-| 7x Encode / decode | 71 Gromark (known key), 72 Bifid (known key), 73 Polybius, 74 Modular Add / Subtract, 75 XOR |
-| 8x Utilities | 81 Text Formatter, 82 Keyword Alphabet, 83 Matrix Generator |
-| 9x Setup | 91 C Engines & GPU, 92 Compute Settings |
-
-After the analyzer runs, the tools of its pathways that are not long shots are marked with • in the menu and `N` steps through them. The help screen (`H`) has a table from the old (pre-v2.1) numbers to the new ones, and the footer shows the selected tool's old number, "(was NN)", when it fits.
 
 ### 1. Substitution Ciphers
 Tools to encrypt, decrypt, and brute-force substitution ciphers:
@@ -49,7 +32,7 @@ Tools for ciphers that rearrange the plaintext without changing the alphabet:
 * **Rail Fence Cipher** (every rail count and starting offset, forwards and reversed, ranked by n-gram fitness)
 * **Routes & Irregular Transpositions** (menu 43): grid routes (rows, columns, snakes, diagonals, spirals; any width, optionally starting part-way into the first row), rail fence, redefence, K3-style double rotation, and Myszkowski and AMSCO with every dictionary keyword or every key up to width 7, ranked by n-gram fitness. The families are the K4 workbench's.
 
-### Newer solvers
+### New solvers
 * **Quagmire I-III** (menu 26): a periodic key on keyword-mixed alphabets (Quagmire I: keyed plaintext alphabet; II: keyed cipher alphabet; III: both keyed, as on Kryptos), with every dictionary word tried as the alphabet keyword. Each column's shift is fitted by letter frequencies, so only the alphabet is searched; a C kernel scores all 341,591 distinct dictionary alphabets (measured 2.6-2.9 s at period 6 on a 468-letter text).
 * **Bifid / Trifid Solver** (menu 53): annealing over the 5x5 square or 3x3x3 cube for each period (or the whole text as one block), entirely in C. Measured on one planted 300-letter text, 16 runs each: Bifid period 7 solved 16 of 16 at 400,000 steps; **Trifid period 7 solved 0 of 16** (also 0 of 8 at 4,000,000 steps), so Trifid is not reliably solved yet.
 * **Gromark Solver** (menu 34): ciphertext only. Every primer is screened (for the right one, the plaintext letters under each cipher letter fall in a window of 10 consecutive letters), and the best 3,000 per direction are refined by hill-climbing the mixed cipher alphabet. Measured on planted texts: 250 and 400 letters solved in 4 of 4 cases; 150 letters 1 of 2 (91% and 27% of letters). The alphabet climb can stall: in one review 5 of 7 runs were exact and 2 stopped at the complementary key (88-93% of letters right). It does not solve the 78-letter known-answer text of tool 71.
@@ -110,33 +93,9 @@ The analyzer ranks where to start; it does not prove a cipher type.
 
 **Measured accuracy.** 15 ciphertexts per cell, each a random passage of English that is *not* from the analyzer's reference corpus (Python's `LICENSE.txt` and this project's own documentation, so the prose style differs from the references), under random keys: columnar widths 5-12, rail fence 3-8 rails, Vigenère/Beaufort periods 3-10, Quagmire-like and transposition-then-Vigenère periods 3-8, autokey primers 3-8, running key = another English passage. "Top" = the expected pathway ranked first; "solved" = an instant attack's best result was judged *reads as English*.
 
-| Cipher | Top at 60 / 100 / 200 / 400 letters | Solved instantly at 60 / 100 / 200 / 400 |
-|---|---|---|
-| None (plaintext) | 14 / 15 / 14 / 14 | 15 / 15 / 14 / 14 |
-| Caesar | 11 / 13 / 15 / 15 | 15 / 15 / 14 / 14 |
-| Simple substitution | 10 / 14 / 15 / 14 | needs hill-climb |
-| Columnar transposition | 14 / 15 / 15 / 15 | 1 / 5 / 7 / 6 (measured when the exhaustive search stopped at width 7; wider keys need hill-climb) |
-| Rail fence | 15 / 15 / 15 / 15 | 15 / 14 / 14 / 13 |
-| Substitution + transposition | 12 / 12 / 15 / 13 | needs hill-climb |
-| Vigenère | 6 / 9 / 15 / 15 | 4 / 5 / 9 / 13 |
-| Beaufort | 2 / 12 / 15 / 15 | 4 / 5 / 12 / 14 |
-| Quagmire-like (substitution, then Vigenère) | 5 / 14 / 15 / 15 | needs hill-climb |
-| Transposition, then Vigenère | 0 / 8 / 15 / 15 | needs hill-climb |
-| Autokey (plaintext autokey, Vigenère) | 13 / 13 / 12 / 15 (as "aperiodic") | 11 / 15 / 11 / 13 |
-| Running key | 14 / 13 / 15 / 15 (as "aperiodic") | - |
-| Hill 2x2 | 0 / 0 / 0 / 0 (listed as a long shot in 9 / 15 / 15 / 15) | 6 / 11 / 11 / 12 |
-
-What this shows, and its limits:
-* From 200 letters the expected pathway is ranked first in 12-15 of 15 cases for every cipher type tested except Hill, which by design is only ever a *long shot* (the statistics cannot single it out) but is listed, and solved instantly in 11-12 of 15.
-* At 60 letters, periodic ciphers are mostly **not** detected (0-6 of 15): columns of 6-20 letters carry too little signal, and the period test is deliberately strict so that aperiodic texts do not produce false periods. Short texts fall back to the *aperiodic* pathway, which still lists the periodic tools.
-* 15 trials per cell is a small sample: an earlier run of the same period-detection code on different random passages gave Vigenère at 100 letters 13/15 instead of 9/15. Differences of a few cases between cells or runs are noise.
-* Some correct decryptions are judged below *reads as English*, because the bar is the 2nd percentile of the Python-documentation references and other texts differ in style; they show as *partly English* and are still ranked first (example: the solved Paradigm CTF PK1, 192 letters).
-* Autokey and running key are recognised only as "aperiodic"; the analyzer does not tell them apart from each other or from Gromark.
-* Not calibrated: Playfair, Four-square, Bifid, Porta, Gromark, 3x3 Hill, and the KRYPTOS-tableau periodic attack (added after this calibration; checked only on Paradigm CTF PK1, where it recovers the key PROVENANCE).
-
 ### C engines (required) and GPU (OpenCL)
 
-Every annealing, dictionary and large brute-force search, and the n-gram scoring under all of them, runs in one C library, built once per machine. **There is no Python fallback**: without the library (or with the environment variable `CCT_NATIVE=0`) the solvers stop with the build instructions, and the launcher offers to build it at start-up. What stays in Python is input, small tables, output, and the loops over small keyspaces around C scoring: Caesar's 26 shifts, Affine's 312 keys, crib-drag offsets and the per-column shift fit of the Vigenère Auto-Solver.
+Every annealing, dictionary and large brute-force search, and the n-gram scoring under all of them, runs in one C library, built once per machine.
 
 ```bash
 python -m pip install ziglang             # zig's C compiler as a pip package (no Visual Studio or gcc needed)
@@ -162,36 +121,7 @@ Each engine is its own `.c` file in `scripts/native/` (all compiled into one lib
 
 The tests (`tests/test_c_*.py`, `tests/test_native.py`) check each engine against known answers, planted ciphertexts and small test-only reference implementations; the library is built with `-ffp-contract=off` so its fitness values equal the Python definitions bit for bit.
 
-Measured when the Python engines were replaced (before = the previous Python engine, after = C; one 20-thread Windows machine with other jobs running, so the figures are rough):
-
-| Search | Before | After |
-|---|---|---|
-| Two-Layer Solver, substitution + width-8 transposition, 300,000 steps | 2.59 s | 1.23 s |
-| Substitution Solver (13), default 1,058,000 steps | 5.82 s | 3.34 s |
-| Keyed Columnar (45), every order of width 10, 300 letters | 16.1 s | 1.65 s |
-| Double columnar (45), 6x6 exhaustive | 10.1 s | 0.64 s |
-| Playfair annealing, 100,000 steps | 8.59 s | 0.44 s |
-| Playfair dictionary, 440,375 keywords | 19.0 s | 1.1-1.3 s |
-| Four-Square annealing, 200,000 steps | 4.95 s | 0.76 s |
-| Bifid period 7, 200,000 steps | 6.50 s | 1.67 s |
-| Hill 3x3 row attack, 300 letters | 1.45 s | 0.14 s |
-| Autokey with a word list (447,407 primers) | 8.04 s | 0.11 s |
-| Gromark Solver, 250 letters, full solve | 295 s | 16 s (10 workers) |
-| Word Pattern Attack beam search | 0.07-0.27 s | 0.01-0.07 s |
-
-Removed with the port: Playfair's memetic attack (it reached 9-15% of letters) and its duplicate dictionary modes (now one C keyword attack); the Hill exhaustive 2x2 mode (the row attack gives the same answer); the Python search modes of Gromark (known key) (genetic, annealing, hill-climbing, dictionary, key-length brute force), now tool 34; the separate swap-only column annealer (tool 32 before menu v2.1), merged into tool 44 as "Moves: 2 = swap only"; an unused dead Python Vigenère solver in tool 21.
-
 GPU search uses OpenCL, which ships with the graphics driver (NVIDIA, AMD, Intel), so nothing else is installed. Results are identical to the CPU: GPU hits are sorted back into CPU order, and a launch whose hits overflow the GPU buffer is redone on the CPU. The fastest number of column orders per GPU work-item differs between GPUs; `native_tools.py gpu` measures it once per device and caches it. The GPU is used when enabled and the search is at least 9 columns wide; narrower searches are faster on the CPU. `CCT_GPU=1` enables it from the environment and `CCT_GPU_DEVICE=<text>` picks a GPU by name.
-
-Measured on a laptop (Intel i7-1280P, NVIDIA T550 Laptop GPU, Intel UHD Graphics; one process; laptop timings vary with temperature):
-
-| Search | Former Python | C | GPU |
-|---|---|---|---|
-| Brute force, width 8, 250 letters, 5-grams | 47,000 orders/s | 417,000 orders/s | - |
-| Brute force, width 10, 250 letters, 5-grams | - | 378,000 orders/s | T550 455,000 orders/s, Intel UHD 1.5 million orders/s |
-| Known plaintext, width 8, 97 letters, 24 key lengths, 16 alphabet/variant pairings | 11.6 s | 0.14 s | - |
-
-The GPU's advantage on the n-gram brute force is small on these laptop GPUs; a desktop GPU has not been measured.
 
 ### Two-Layer Solver (menu 61)
 
@@ -236,7 +166,7 @@ The annealing solvers maximise mean n-gram log score × letter-entropy^0.5 (the 
 
 1. Clone the repository to your local machine:
    ```bash
-   git clone (https://github.com/Dani-Navarr0/Cipher-Cracker-Toolkit-CCT-.git)
+   git clone https://github.com/Dani-Navarr0/Cipher-Cracker-Toolkit-CCT-.git
    ```
 2. Install zig's C compiler and build the C engines (needed once per machine; the solvers do not run without them):
    ```bash
