@@ -39,7 +39,7 @@ def set_ciphertext(text):
 
 def set_suggestions(suggestions):
     """Tools the analyzer recommends for the current ciphertext, best first:
-    a list of (module or legacy menu number, note). Shown in the main menu."""
+    a list of (module name or menu number, note). Shown in the main menu."""
     _state["suggestions"] = list(suggestions)
 
 

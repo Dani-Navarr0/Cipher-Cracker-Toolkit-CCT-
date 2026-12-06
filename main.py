@@ -99,7 +99,7 @@ CATEGORIES = [
     ]),
     # Hotkeys only (footer); must stay the LAST category.
     ("System", [
-        ("H", "Help", "help", "Workflow, keys, tools by family, old-to-new number table"),
+        ("H", "Help", "help", "Workflow, keys and every tool by family"),
         ("A", "About", "about", "Version, credits and data sources"),
         ("Q", "Exit", "exit", "Leave the toolkit"),
     ]),
@@ -108,15 +108,6 @@ CATEGORIES = [
 # Short family names for the footer breadcrumb (same order as CATEGORIES).
 FAMILY = ["Start", "Mono", "Periodic", "Aperiodic", "Transposition", "Polygraphic", "Layers", "Encode",
           "Utilities", "Setup", "System"]
-
-# Numbers before the v2.1 menu (shown as "(was NN)" and used to read old references).
-OLD_TO_NEW = {39: 1, 40: 2, 41: 3, 35: 4, 36: 5, 8: 11, 10: 12, 31: 13, 33: 14, 30: 21, 1: 22, 13: 23, 14: 24,
-              3: 25, 17: 26, 4: 31, 16: 32, 34: 33, 19: 34, 22: 41, 21: 42, 24: 43, 23: 44, 32: 44, 20: 45,
-              9: 51, 15: 52, 18: 53, 5: 54, 37: 61, 38: 62, 2: 71, 12: 72, 11: 73, 7: 74, 6: 75, 43: 81,
-              44: 82, 42: 83, 45: 91, 46: 92}
-NEW_TO_OLD = {}
-for _old, _new in OLD_TO_NEW.items():
-    NEW_TO_OLD.setdefault(_new, []).append(_old)
 
 ITEMS = [item for _, items in CATEGORIES for item in items]
 # The tool grid; the System entries are hotkeys (H, A, Q) shown in the footer.
@@ -127,18 +118,14 @@ FAMILY_STARTS = [NAV_ITEMS.index(items[0]) for _, items in GRID_CATEGORIES]
 _loaded_modules = {}
 
 
-def resolve_tool(reference, legacy_numbers=False):
-    """A menu item from a module name or a menu number, else None. Old and new
-    numbers overlap (old 1 was Vigenere, new 1 is the analyzer), so a caller
-    holding pre-v2.1 numbers must pass legacy_numbers=True."""
+def resolve_tool(reference):
+    """A menu item from a module name or a menu number, else None."""
     for item in NAV_ITEMS:
         if item[2] == reference:
             return item
     if isinstance(reference, str) and reference.strip().isdigit():
         reference = int(reference)
     if isinstance(reference, int):
-        if legacy_numbers:
-            reference = OLD_TO_NEW.get(reference)
         return next((item for item in NAV_ITEMS if item[0] == reference), None)
     if isinstance(reference, str):
         return next((item for item in NAV_ITEMS if str(item[0]).upper() == reference.strip().upper()), None)
@@ -308,7 +295,7 @@ def suggested_items():
     """The analyzer's suggestions for the session ciphertext as menu items, best first."""
     found = []
     for reference, note in session.get_suggestions():
-        item = resolve_tool(reference, legacy_numbers=isinstance(reference, int))
+        item = resolve_tool(reference)
         if item and all(item is not other for other, _ in found):
             found.append((item, note))
     return found
@@ -402,12 +389,9 @@ def render_menu(selected_index, number_buffer, scroll):
         description = f"Analyzer: {suggested[id(selected_item)]}"
     if not engines_ready and needs_c(selected_item):
         description += " · needs C engines (91)"
-    old = NEW_TO_OLD.get(selected_item[0])
-    was = f" (was {'/'.join(map(str, old))})" if old else ""
     crumb = f" {GREY}{FAMILY_OF[id(selected_item)]} ›{RESET} {CYAN}{selected_item[1]}{RESET} {GREY}·{RESET} "
     room = max(0, limit - len(_ANSI.sub("", crumb)))
-    text = description if len(description) + len(was) > room else description + was
-    out.append(crumb + text[:room] + (f"{GREY}{was}{RESET}" if False else ""))
+    out.append(crumb + description[:room])
     nav = "↑↓←→ move" if len(columns) > 1 and body_rows <= available else "↑↓ move"
     next_key = " · N next suggested" if suggestions else ""
     if columns_count >= 110:
@@ -572,11 +556,6 @@ def show_help():
         section(name)
         for key, title, _, description in items:
             print(f"  {YELLOW}{str(key):>2}{RESET}  {title:<24} {GREY}{description}{RESET}")
-    section("Numbers before v2.1 -> now")
-    pairs = sorted(OLD_TO_NEW.items())
-    for start in range(0, len(pairs), 8):
-        print("  " + "   ".join(f"{GREY}{old:>2}{RESET}->{YELLOW}{new:<2}{RESET}" for old, new in pairs[start:start + 8]))
-    print(f"  {GREY}(old 23 and 32 are now one tool, 44){RESET}")
     pause()
 
 

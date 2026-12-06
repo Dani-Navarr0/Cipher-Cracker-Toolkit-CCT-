@@ -48,7 +48,7 @@ The core strength of the CCT lies in its algorithmic approaches to cracking ciph
 * **Automated Crib Dragging:** "Drags" a suspected plaintext word across a ciphertext (Vigenère, Beaufort, Variant Beaufort), ranks the key fragments by how English they look (a running key or word key), and flags fragments that repeat with a period (a periodic key).
 * **Kasiski Examination:** Analyzes polyalphabetic ciphers to find repeating substrings and deduce the key length.
 * **Friedman Test:** Mathematically estimates polyalphabetic key lengths using the Index of Coincidence (IoC).
-* **Column-Order Solver:** Keyless columnar transposition: every column order up to width 9, annealing above, in four layouts; annealing moves are "swap or reverse" or "swap only" (the latter was a separate tool, number 32, before menu v2.1).
+* **Column-Order Solver:** Keyless columnar transposition: every column order up to width 9, annealing above, in four layouts; annealing moves are "swap or reverse" or "swap only".
 * **Two-Layer Solver:** Attacks ciphers made of two stacked layers (substitution, columnar transposition, Vigenère/Beaufort) with one joint annealing search. See below.
 * **Known-Plaintext Columnar Search:** Given known plaintext letters at known positions, tests every column order of a columnar transposition with a periodic Vigenère/Beaufort key, exhaustively, in C or on a GPU. See below.
 * **Unknown Cipher Analyzer:** For a ciphertext with no clues: measures it against English and random texts of the same length, ranks the attack pathways (which tools to open, with which settings), runs the instant attacks, and can hill-climb a pathway. See below.
