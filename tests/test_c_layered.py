@@ -346,19 +346,21 @@ class Tool44Tests(unittest.TestCase):
         plain = codes(PLAINTEXT)
         cipher = ns.codes_to_text(encrypt_transposition(plain, 11, order))
         with contextlib.redirect_stdout(io.StringIO()):
-            # moves 1: swap or reverse (was tool 23); moves 0: swap only (was tool 32)
-            r23 = max((tool44.run_simulated_annealing_pass(cipher, 11, "write_rows_read_cols", m, 20, 0.99, 500, 0.5)
-                       for _ in range(2)), key=lambda r: r[1])
-            r32 = max((tool44.run_simulated_annealing_pass(cipher, 11, "write_rows_read_cols", m, 20, 0.99, 500, 0.5, 0)
-                       for _ in range(2)), key=lambda r: r[1])
+            # moves 1: swap or reverse; moves 0: swap only
+            swap_reverse = max((tool44.run_simulated_annealing_pass(cipher, 11, "write_rows_read_cols", m, 20, 0.99,
+                                                                    500, 0.5)
+                                for _ in range(2)), key=lambda r: r[1])
+            swap_only = max((tool44.run_simulated_annealing_pass(cipher, 11, "write_rows_read_cols", m, 20, 0.99,
+                                                                 500, 0.5, 0)
+                             for _ in range(2)), key=lambda r: r[1])
             brute = tool44.run_brute_force_for_width(
                 ns.codes_to_text(encrypt_transposition(plain, 7, [3, 1, 6, 0, 5, 2, 4])), 7, "write_rows_read_cols",
                 m, 0.5)
-        for result in (r23, r32, brute):
+        for result in (swap_reverse, swap_only, brute):
             self.assertEqual(result[2], PLAINTEXT)
             self.assertEqual(result[1], cp.fitness_function()(plain))
-        self.assertEqual(r23[0], order)
-        self.assertEqual(r32[0], order)
+        self.assertEqual(swap_reverse[0], order)
+        self.assertEqual(swap_only[0], order)
 
 
 if __name__ == "__main__":

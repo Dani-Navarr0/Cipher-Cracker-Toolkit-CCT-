@@ -1,7 +1,6 @@
-"""Tool 44, Column-Order Solver (tools 23 and 32 before menu v2.1): keyless
-column-order search, brute force and annealing, 4 layouts. Annealing moves:
-swap or reverse (old tool 23) or swap only (old tool 32). Both searches run in C
-(native/perm.py: cct_perm_bruteforce, cct_perm_anneal)."""
+"""Tool 44, Column-Order Solver: keyless column-order search, brute force and
+annealing, 4 layouts. Annealing moves: swap or reverse, or swap only. Both
+searches run in C (native/perm.py: cct_perm_bruteforce, cct_perm_anneal)."""
 import random
 import math
 import time
@@ -161,7 +160,7 @@ def run_simulated_annealing_pass(
     moves: int = 1
 ) -> Tuple[List[int], float, str]:
     """One annealing pass in C. moves 1: 70% swap two columns, 30% reverse a
-    slice; moves 0: swap only (old tool 32, before menu v2.1). Both cool
+    slice; moves 0: swap only. Both cool
     from starting_temp by cooling_rate per level until 0.1. Ctrl+C ends
     the pass early and keeps the best order reported so far. The score returned
     is the fitness of the plaintext found."""
@@ -319,7 +318,7 @@ def run():
         ew_in = input(f"Entropy Weight (AZDecrypt default ~{YELLOW}0.5{RESET}): ")
         ent_weight = float(ew_in) if ew_in else 0.5
         mv_in = input(f"Moves: {YELLOW}1{RESET} = swap or reverse columns (default), "
-                      f"{YELLOW}2{RESET} = swap only (old tool 32, before menu v2.1): ").strip()
+                      f"{YELLOW}2{RESET} = swap only: ").strip()
         moves = 0 if mv_in == "2" else 1
     except ValueError:
         print(f"{RED}Not a number.{RESET}")

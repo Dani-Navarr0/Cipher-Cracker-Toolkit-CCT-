@@ -378,14 +378,13 @@ def _launcher():
         return None
 
 
-def menu_item(reference, legacy=None):
-    """The launcher's menu item for a pathway reference: a module name, or a
-    menu number. cipher_profile's pathways name modules; an int is read as a
-    pre-v2.1 number when legacy is True, or when legacy is None."""
+def menu_item(reference):
+    """The launcher's menu item for a pathway reference: a module name (as
+    cipher_profile's pathways give it) or a menu number."""
     launcher = _launcher()
     if launcher is None or not hasattr(launcher, "resolve_tool"):
         return None
-    return launcher.resolve_tool(reference, legacy_numbers=isinstance(reference, int) if legacy is None else legacy)
+    return launcher.resolve_tool(reference)
 
 
 def menu_number(reference):
@@ -394,8 +393,8 @@ def menu_number(reference):
 
 
 def open_tool(number, ciphertext):
-    """Open a launcher tool by its CURRENT menu number (as shown) or module name."""
-    item = menu_item(number, legacy=False)
+    """Open a launcher tool by its menu number (as shown) or module name."""
+    item = menu_item(number)
     if item is None:
         print(f"{RED}Tool {number} not found.{RESET}")
         return

@@ -338,7 +338,7 @@ The Gromark screen alone ranked the true primer only 129th-1,051st of 100,000. T
 
 ## 9. Stage 5 (2026-11-27): every engine in C, compute settings, menu v2.1
 
-Menu numbers in this section are the v2.1 numbers; sections 1-8 use the numbers of their time (the help screen, `H`, has the old-to-new table).
+Menu numbers in this section are the current numbers; sections 1-8 use the numbers of their time.
 
 ### 9.1 C only, no Python fallback
 
@@ -383,7 +383,7 @@ On the first launch the toolkit shows the CPU, threads, free memory and GPUs and
 
 ### 9.3 Menu v2.1
 
-Tools are grouped in attack order and numbered by tens (README, Features). After the analyzer runs, its recommended tools are marked with • and `N` steps through them; PgUp/PgDn jump between blocks; the footer shows the selected tool's old number ("was NN") when it fits. The analyzer's columnar hill-climb now starts at width 9, since widths 2-8 are searched exhaustively. The analyzer's pathways name tools by module, so the numbers they show always match the menu.
+Tools are grouped in attack order and numbered by tens (README, Features). After the analyzer runs, its recommended tools are marked with • and `N` steps through them; PgUp/PgDn jump between blocks. The analyzer's columnar hill-climb now starts at width 9, since widths 2-8 are searched exhaustively. The analyzer's pathways name tools by module, so the numbers they show always match the menu.
 
 ### 9.4 Fixes
 
