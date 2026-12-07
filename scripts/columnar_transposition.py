@@ -18,7 +18,8 @@ from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner, option
 from utils.utils import calculate_ioc
 
 STANDARD = "write_rows_read_cols"     # the layout of every search in this tool
-dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 def _model():
     return load_ngram_scores(default_ngram_path())
 
@@ -254,12 +255,12 @@ def dictionary_attack():
     max_len = int(input(f"Enter maximum key length (default: {YELLOW}12{RESET}): ") or "12")
 
     try:
-        with open(dictionary_path, 'r', encoding='utf-8') as f:
+        with open(word_list_path(dictionary_path), 'r', encoding='utf-8') as f:
             wordlist = [word.strip().upper() for word in f if min_len <= len(word.strip()) <= max_len]
         print(f"\n{GREEN}Loaded {len(wordlist):,} words from dictionary matching length criteria.{RESET}")
         run_bruteforce(wordlist, ciphertext, required_words)
     except FileNotFoundError:
-        print(f"{RED}Error: Dictionary not found at '{dictionary_path}'.{RESET}")
+        print(f"{RED}Error: Dictionary not found at '{word_list_path(dictionary_path)}'.{RESET}")
 
 def exhaustive_attack():
     print(f"\n{BLUE}--- Exhaustive Permutation Attack ---{RESET}")

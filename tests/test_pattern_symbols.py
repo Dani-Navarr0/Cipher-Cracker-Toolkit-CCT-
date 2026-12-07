@@ -209,16 +209,23 @@ class LanguageTests(unittest.TestCase):
                         else os.environ.pop(ns.LANGUAGE_ENV, None))
         ns.set_language("french")
 
-    def test_english_word_list_is_announced_and_ranking_uses_the_language_model(self):
+    def test_french_uses_its_own_word_list(self):
+        sigma = random.Random(len(PLAIN)).sample(sy.ALPHABET, 26)
+        printed = run_tool([encipher(PLAIN, sigma)])
+        self.assertNotIn("has no word list", printed)
+        self.assertIn("ranked by the share of letters in dictionary words", printed)
+        self.assertIs(pi.load_dictionary(), pi.load_dictionary("french"))
+
+    def test_language_without_a_list_falls_back_to_english_and_ranks_by_fitness(self):
         import cipher_profile as cp
         sigma = random.Random(len(PLAIN)).sample(sy.ALPHABET, 26)
         cipher = encipher(PLAIN, sigma)
-        printed = run_tool([cipher])
-        self.assertIn("Session language: French.", printed)
-        self.assertIn("word list and 3-gram word scores are English", printed)
-        self.assertIn("ranked by French n-gram fitness", printed)
-        fitness = cp.fitness_function(str(ns.default_ngram_path()))
-        values = [fitness(ns.text_to_codes(text)) for _, text, _ in pi.best_solutions(cipher.split(), False)]
+        with unittest.mock.patch.object(pi, "has_word_list", return_value=False):
+            printed = run_tool([cipher])
+            self.assertIn("Session language: French. It has no word list", printed)
+            self.assertIn("ranked by French n-gram fitness", printed)
+            fitness = cp.fitness_function(str(ns.default_ngram_path()))
+            values = [fitness(ns.text_to_codes(text)) for _, text, _ in pi.best_solutions(cipher.split(), False)]
         self.assertGreater(len(values), 1)
         self.assertEqual(values, sorted(values, reverse=True))
 

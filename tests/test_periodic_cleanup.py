@@ -355,7 +355,7 @@ class DictionaryAttackTests(unittest.TestCase):
 
     def check_same_as_before(self, module, decrypt, cipher, alphabet, config):
         got, output = captured(module.run_dictionary_attack, cipher, alphabet, self.model, dict(config))
-        expected = old_dictionary_attack_results(decrypt, module.dictionary_path, cipher, alphabet, self.model,
+        expected = old_dictionary_attack_results(decrypt, ns.word_list_path(module.dictionary_path), cipher, alphabet, self.model,
                                                  dict(config))
         self.assertEqual(got, expected, (module.__name__, alphabet))
         return got, plain_text(output)

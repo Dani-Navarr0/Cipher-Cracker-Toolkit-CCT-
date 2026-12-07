@@ -169,6 +169,20 @@ def default_ngram_path(size: int = DEFAULT_NGRAM_SIZE) -> Path:
     return available_language_models()[language]
 
 
+DICTIONARY_DIRECTORY = NGRAM_DIRECTORY.parent / "Dictionaries"
+ENGLISH_WORDS = DICTIONARY_DIRECTORY / "english.txt"
+
+
+def word_list_path(path=None, language: str | None = None) -> Path:
+    """The word list a tool reads: ``path`` when one is given (a list of the
+    user's or a test's own); otherwise Dictionaries/<language>.txt for the
+    session language (or ``language``), English when that language has none."""
+    if path is not None:
+        return Path(path)
+    candidate = DICTIONARY_DIRECTORY / f"{(language or current_language())}.txt"
+    return candidate if candidate.is_file() else ENGLISH_WORDS
+
+
 def language_corpus_path(language: str | None = None) -> Path | None:
     """Sample sentences of a language (upper case, from the AZdecrypt
     normalization files), used as same-length references; None if absent."""

@@ -15,7 +15,8 @@ import transposition_families as tf
 from native.screens import AMSCO, BOTH, MYSZKOWSKI, Sources
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option
 
-WORDLIST = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+WORDLIST = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 
 
 def describe(info):
@@ -180,7 +181,7 @@ def run():
     if choice in ("1", "2"):
         sources = keyless_sources(n, offsets=choice == "2")
     elif choice == "3":
-        with open(WORDLIST, encoding="utf-8") as handle:
+        with open(word_list_path(WORDLIST), encoding="utf-8") as handle:
             words = [w.strip().upper() for w in handle if w.strip()]
         sources = keyword_sources(n, words)
     elif choice == "4":

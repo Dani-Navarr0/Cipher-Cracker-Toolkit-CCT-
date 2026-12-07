@@ -250,7 +250,7 @@ class ModularStringInputTests(unittest.TestCase):
 class WordListAttackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with open(os.path.join(ROOT, "scripts", "data", "words_alpha.txt"), encoding="utf-8") as handle:
+        with open(os.path.join(ROOT, "Dictionaries", "english.txt"), encoding="utf-8") as handle:
             words = handle.read().splitlines()[:3000] + ["lantern", "café", ""]
         handle = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
         handle.write("\n".join(words))

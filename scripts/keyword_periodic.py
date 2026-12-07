@@ -23,7 +23,8 @@ from ngram_scoring import ENGLISH_FREQUENCIES
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-WORDLIST = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+WORDLIST = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 # English letter probabilities (A-Z) for the chi-squared shift fit.
 EXPECTED = [f / 100 for f in ENGLISH_FREQUENCIES]
 MODES = {1: "Quagmire I (keyed plaintext alphabet)", 2: "Quagmire II (keyed cipher alphabet)",
@@ -48,7 +49,7 @@ def distinct_alphabets(words):
 
 
 def load_words(min_len=3, max_len=14):
-    with open(WORDLIST, encoding="utf-8") as handle:
+    with open(word_list_path(WORDLIST), encoding="utf-8") as handle:
         words = [w.strip().upper() for w in handle if min_len <= len(w.strip()) <= max_len]
     return STORY_WORDS + words
 

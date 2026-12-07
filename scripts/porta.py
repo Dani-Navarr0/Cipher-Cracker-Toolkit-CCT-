@@ -8,7 +8,8 @@ from periodic_solver import CANNOT_START, solve_periodic
 from ngram_scoring import default_ngram_path, load_ngram_scores, score_text
 from theme import RED, GREEN, YELLOW, CYAN, GREY, RESET, banner
 
-dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 
 
 def decrypt_porta(ciphertext: str, key: str, alphabet_str: str) -> str:
@@ -51,7 +52,7 @@ def run_dictionary_attack(ciphertext: str, alphabet_str: str, expected_freqs, co
             print(f"{GREEN}Filtering dictionary to words of length: {allowed_lengths}{RESET}")
             
     print(f"{YELLOW}Loading dictionary...{RESET}")
-    dictionary = attack_support.load_dictionary(dictionary_path, alphabet_str, allowed_lengths=allowed_lengths)
+    dictionary = attack_support.load_dictionary(word_list_path(dictionary_path), alphabet_str, allowed_lengths=allowed_lengths)
     all_results = []
     
     if dictionary:

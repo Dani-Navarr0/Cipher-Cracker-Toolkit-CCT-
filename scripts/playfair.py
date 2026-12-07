@@ -19,7 +19,8 @@ from theme import RED, GREEN, YELLOW, GREY, RESET, banner
 
 # Default Playfair alphabet
 DEFAULT_ALPHABET = "ABCDEFGHIKLMNOPQRSTUVWXYZ"
-dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 CHUNK_WORDS = 10_000
 
 
@@ -271,7 +272,7 @@ def run_dictionary_attack(ciphertext: str, alphabet: str):
     extra_input = input("Extra keys to try besides the word list (comma-separated, optional): ").upper()
     extra = [k.strip() for k in extra_input.split(",") if k.strip()]
     print(f"{YELLOW}Loading dictionary...{RESET}")
-    words = extra + load_dictionary(dictionary_path, alphabet)
+    words = extra + load_dictionary(word_list_path(dictionary_path), alphabet)
     if not words:
         return
     started = time.time()

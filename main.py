@@ -603,6 +603,8 @@ def show_about():
   {BOLD}License{RESET}      MIT
   {BOLD}N-gram data{RESET}  AZdecrypt n-gram files (N-grams/), built from the Leipzig
                Wortschatz corpora (wortschatz.uni-leipzig.de), CC BY-NC 4.0
+  {BOLD}Word lists{RESET}   Dictionaries/: Leipzig Corpora Collection news corpora, CC BY
+               (Goldhahn, Eckart & Quasthoff, LREC 2012)
   {BOLD}Python{RESET}       {sys.version.split()[0]} · standard library only""")
     pause()
 

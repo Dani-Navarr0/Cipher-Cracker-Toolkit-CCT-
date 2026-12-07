@@ -30,7 +30,8 @@ from ngram_scoring import codes_to_text, current_language, text_to_codes
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-WORDLIST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+WORDLIST_PATH = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 VARIANTS = ("vigenere", "beaufort")
 KINDS = ("plaintext", "ciphertext")
 
@@ -156,8 +157,13 @@ def _word_codes(words):
     return joined, offsets
 
 
-@lru_cache(maxsize=2)
-def read_words(path=WORDLIST_PATH):
+def read_words(path=None):
+    """The word list (the session language's, or ``path``): see _read_words."""
+    return _read_words(str(word_list_path(path if path is not None else WORDLIST_PATH)))
+
+
+@lru_cache(maxsize=4)
+def _read_words(path):
     """The word list as (tuple of words, joined letter codes, offsets):
     stripped, upper-cased, de-duplicated in file order; words with characters
     other than A-Z are skipped."""
