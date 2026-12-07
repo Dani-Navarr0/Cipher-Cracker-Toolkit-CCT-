@@ -360,3 +360,79 @@ EXPORT void cct_gromark_refine_primers(const uint8_t *cipher, int32_t n, int32_t
     free(plain);
     free(digits);
 }
+
+/* The complementary primer: every digit d -> (base - d) mod base. Chain
+ * addition is linear mod base, so its whole keystream is the negated one. */
+static int64_t gromark_complement(int64_t value, int32_t base, int32_t plen) {
+    int64_t out = 0, scale = 1;
+    for (int i = 0; i < plen; i++) {
+        int64_t d = value % base;
+        value /= base;
+        out += ((base - d) % base) * scale;
+        scale *= base;
+    }
+    return out;
+}
+
+/* Restart stage of gromark_solver.solve, for candidates whose first climb
+ * (from initial_s) may have stalled. For candidate q (primer_io[q],
+ * sign_io[q], alphabet s_io[26q..26q+25] from that climb):
+ *  1. climb again from the given alphabet and from `restarts` random alphabets
+ *     (generator seeded from seed, primer and sign, so a candidate's result
+ *     does not depend on how the candidates are split into calls); keep the
+ *     best;
+ *  2. climb from the complementary key of that best: the other direction,
+ *     primer digits -d mod base, alphabet positions s - sign*base mod 26. It
+ *     decrypts every letter whose keystream digit is not 0, so a candidate that
+ *     is the complement of the true key (88-93% of letters right) climbs from
+ *     there to the true key, even when the true primer missed the screen.
+ * The better of 1 and 2 is written back to primer_io, sign_io, s_io and
+ * fitness_io (fitness -9999 and the inputs unchanged when memory runs out). */
+EXPORT void cct_gromark_restarts(const uint8_t *cipher, int32_t n, int32_t base, int32_t plen, int64_t *primer_io,
+                                 int32_t *sign_io, int32_t m, int32_t restarts, uint64_t seed,
+                                 const uint8_t *scores, int32_t size, double weight, double fixed_factor,
+                                 int32_t rounds, uint8_t *s_io, double *fitness_io) {
+    if (!gm_params_ok(base, plen) || !gm_codes_ok(cipher, n)) {
+        for (int32_t q = 0; q < m; q++) fitness_io[q] = NAN;
+        return;
+    }
+    int32_t *digits = (int32_t *)malloc(sizeof(int32_t) * (size_t)(n > plen ? n : plen));
+    uint8_t *plain = (uint8_t *)malloc((size_t)(n > 0 ? n : 1));
+    GmWork wk;
+    int ok = digits && plain && gromark_work(&wk, n, size);
+    for (int32_t q = 0; q < m && ok; q++) {
+        int64_t primer = primer_io[q];
+        int32_t sign = sign_io[q] < 0 ? -1 : 1;
+        uint8_t *s = s_io + (size_t)q * 26, best[26], trial[26];
+        Rng r;
+        rng_seed(&r, seed ^ ((uint64_t)primer * 0x9E3779B97F4A7C15ULL) ^ (sign > 0 ? 0x5bd1e995ULL : 0));
+        gromark_digits(primer, n, base, plen, digits);
+        memcpy(best, s, 26);
+        double best_fit = gromark_refine(cipher, n, digits, sign, best, scores, size, weight, fixed_factor, rounds,
+                                         plain, &wk);
+        for (int32_t k = 0; k < restarts; k++) {
+            for (int c = 0; c < 26; c++) trial[c] = (uint8_t)c;
+            for (int c = 25; c > 0; c--) {                       /* Fisher-Yates */
+                int j = rng_below(&r, c + 1);
+                uint8_t t = trial[c]; trial[c] = trial[j]; trial[j] = t;
+            }
+            double fit = gromark_refine(cipher, n, digits, sign, trial, scores, size, weight, fixed_factor, rounds,
+                                        plain, &wk);
+            if (fit > best_fit) { best_fit = fit; memcpy(best, trial, 26); }
+        }
+        int64_t other = gromark_complement(primer, base, plen);
+        gromark_digits(other, n, base, plen, digits);
+        for (int c = 0; c < 26; c++) trial[c] = (uint8_t)((((best[c] - sign * base) % 26) + 26) % 26);
+        double other_fit = gromark_refine(cipher, n, digits, -sign, trial, scores, size, weight, fixed_factor, rounds,
+                                          plain, &wk);
+        if (other_fit > best_fit) {
+            primer_io[q] = other; sign_io[q] = -sign; memcpy(s, trial, 26); fitness_io[q] = other_fit;
+        } else {
+            memcpy(s, best, 26); fitness_io[q] = best_fit;
+        }
+    }
+    if (!ok) for (int32_t q = 0; q < m; q++) fitness_io[q] = -9999.0;
+    if (ok) free(wk.block);
+    free(plain);
+    free(digits);
+}

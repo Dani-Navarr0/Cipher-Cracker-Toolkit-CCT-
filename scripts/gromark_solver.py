@@ -28,6 +28,10 @@ MAX_BASE = 32            # the C histograms hold 32 digit values
 REFINE_ROUNDS = 30
 SCREEN_CHUNK = 200_000   # primers per C call (progress line and Ctrl+C between calls)
 REFINE_JOB = 100         # primers per worker job
+RESTART_TOP = 300        # best first climbs that get the restart stage
+RESTARTS = 16            # random starting alphabets per restarted primer
+RESTART_JOB = 25         # restarted primers per worker job
+RESULTS = 50             # distinct plaintexts returned by solve()
 
 _i32, _i64, _f64 = ctypes.c_int32, ctypes.c_int64, ctypes.c_double
 _P8, _P32, _P64, _PF = (ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(_i32), ctypes.POINTER(_i64),
@@ -189,37 +193,67 @@ def refine_primers(cipher, numbers, base, plen, sign, fitness, rounds=REFINE_ROU
     return [(fit_out[q], list(s_out[26 * q:26 * q + 26])) for q in range(m)]
 
 
+def restart_primers(cipher, candidates, base, plen, fitness, restarts=RESTARTS, seed=1, rounds=REFINE_ROUNDS):
+    """The restart stage, in one C call. ``candidates``: [(primer number, sign,
+    s)] from a first climb. Each is climbed again from its alphabet and from
+    ``restarts`` random ones, then from the complementary key of the best
+    (other direction, primer -d mod base, s shifted by sign*base), which turns
+    a complement of the true key (88-93% of letters right) into the true key.
+    Returns [(score, primer number, sign, s)] in the order of ``candidates``;
+    the primer and sign are the complement's when that climb won."""
+    _check_base(base)
+    _check_plen(plen)
+    fn = _c("cct_gromark_restarts", None, [_P8, _i32, _i32, _i32, _P64, _P32, _i32, _i32, ctypes.c_uint64, _P8,
+                                           _i32, _f64, _f64, _i32, _P8, _PF])
+    cipher = _check_codes(cipher)
+    m = len(candidates)
+    if any(len(s) != 26 or sorted(s) != list(range(26)) for _, _, s in candidates):
+        raise ValueError("each s must be a permutation of 0-25")
+    scores, keep, size, weight, fixed = _fitness_args(fitness)
+    primers = (_i64 * max(1, m))(*(number for number, _, _ in candidates))
+    signs = (_i32 * max(1, m))(*(1 if sign > 0 else -1 for _, sign, _ in candidates))
+    s_io = (ctypes.c_uint8 * (26 * max(1, m)))(*(x for _, _, s in candidates for x in s))
+    fit = (_f64 * max(1, m))()
+    fn(_u8(cipher), len(cipher), base, plen, primers, signs, m, max(0, int(restarts)), seed & (2 ** 64 - 1),
+       scores, size, weight, fixed, rounds, s_io, fit)
+    return [(fit[q], primers[q], signs[q], list(s_io[26 * q:26 * q + 26])) for q in range(m)]
+
+
 def _refine_batch(args):
-    """Process-pool worker: refine a list of primers in C, return the best few."""
+    """Process-pool worker: refine a list of primers in C: [(score, number, sign, s)]."""
     import cipher_profile as cp
     cipher, numbers, base, plen, sign = args
-    out = []
-    for number, (score, s) in zip(numbers, refine_primers(cipher, numbers, base, plen, sign,
-                                                           cp.fitness_function())):
-        out.append((score, number, s))
-    out.sort(key=lambda r: -r[0])
-    results = []
-    for score, number, s in out[:5]:
-        primer = primer_digits(number, plen, base)
-        plain = decrypt_with_s(cipher, s, keystream(primer, len(cipher), base), sign)
-        results.append((score, "".join(map(str, primer)), sign, alphabet_from_s(s), plain))
-    return results
+    return [(score, number, sign, s)
+            for number, (score, s) in zip(numbers, refine_primers(cipher, numbers, base, plen, sign,
+                                                                   cp.fitness_function()))]
 
 
-def solve(cipher, base=10, plen=5, signs=(1, -1), keep=3000, report=None, workers=None):
-    """Screen every primer, refine the best ``keep`` per direction in parallel
-    (both stages in C). Measured on planted texts (150-400 letters, random
-    mixed alphabets, 5-digit primers): the true primer ranked 129th-1,051st of
-    100,000 in an earlier screen run; an independent review found it ranked
-    1,303rd and 2,571st in two other trials. Refining from initial_s does not
-    always reach the true alphabet: in that review's 7 trials, 5 were solved
-    exactly and in 2 the climb stalled, and the best result was the
-    complementary key of the opposite direction, which read 88-93% of the
-    plaintext correctly (the former Python refine behaves the same). Short
-    texts may not be solved: tool 71's 78-letter known-answer text is not.
-    Returns [(fitness, primer string, sign, cipher alphabet, plaintext codes)],
-    the best 5 of every job of 100 primers, best first."""
-    import os
+def _restart_batch(args):
+    """Process-pool worker: the restart stage for a list of candidates."""
+    import cipher_profile as cp
+    cipher, candidates, base, plen, restarts, seed = args
+    return restart_primers(cipher, candidates, base, plen, cp.fitness_function(), restarts, seed)
+
+
+def solve(cipher, base=10, plen=5, signs=(1, -1), keep=3000, report=None, workers=None,
+          restart_top=RESTART_TOP, restarts=RESTARTS, seed=1):
+    """Screen every primer, refine the best ``keep`` per direction from
+    initial_s, then give the best ``restart_top`` of those climbs the restart
+    stage (``restarts`` random starting alphabets each, then the complementary
+    key); all stages in C, in parallel.
+
+    Why the restart stage (measured before it was added, planted texts with
+    random alphabets and primers): the climb from initial_s stalls on some
+    primers, including the true one (one 150-letter case reached 23% of
+    letters, fitness 118.8 against 211.8 for the true key). In 12 trials of
+    120-150 letters the true primer's first climb still ranked 1st-216th of
+    the 6,000 climbed (1st, 4th, 8th and 216th in the 4 that stalled), and in 16
+    trials of 100-150 letters single climbs from random alphabets at the true
+    primer reached the exact key in 10-72 of 100 tries. The complementary-key
+    climb covers another failure: the true primer missing the screen (it
+    ranked up to 2,368th of 100,000 at 250 letters) while its complement made it.
+    Returns [(fitness, primer string, sign, cipher alphabet, plaintext codes)]
+    for the best ``RESULTS`` distinct plaintexts, best first."""
     from concurrent.futures import ProcessPoolExecutor
     import native
     native.require()
@@ -233,14 +267,34 @@ def solve(cipher, base=10, plen=5, signs=(1, -1), keep=3000, report=None, worker
     if workers is None:
         import compute
         workers = compute.workers()
-    workers = max(1, min(workers, len(jobs)))
-    if workers == 1:
-        results = [r for job in jobs for r in _refine_batch(job)]
-    else:
-        with ProcessPoolExecutor(max_workers=workers) as pool:
-            results = [r for part in pool.map(_refine_batch, jobs) for r in part]
-    results.sort(key=lambda r: -r[0])
-    return results
+    workers = max(1, min(workers, max(1, len(jobs))))
+    pool = ProcessPoolExecutor(max_workers=workers) if workers > 1 else None   # one pool for both stages
+
+    def run_jobs(function, batches):
+        if pool is None or len(batches) <= 1:
+            return [r for batch in batches for r in function(batch)]
+        return [r for part in pool.map(function, batches) for r in part]
+    try:
+        climbed = sorted(run_jobs(_refine_batch, jobs), key=lambda r: -r[0])
+        top, rest = climbed[:max(0, restart_top)], climbed[max(0, restart_top):]
+        candidates = [(number, sign, s) for _, number, sign, s in top]
+        batches = [(cipher, candidates[i:i + RESTART_JOB], base, plen, restarts, seed)
+                   for i in range(0, len(candidates), RESTART_JOB)]
+        results = sorted(run_jobs(_restart_batch, batches) + rest, key=lambda r: -r[0])
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
+    out, seen = [], set()
+    for score, number, sign, s in results:
+        primer = primer_digits(number, plen, base)
+        plain = decrypt_with_s(cipher, s, keystream(primer, len(cipher), base), sign)
+        if plain in seen:
+            continue
+        seen.add(plain)
+        out.append((score, "".join(map(str, primer)), sign, alphabet_from_s(s), plain))
+        if len(out) == RESULTS:
+            break
+    return out
 
 
 def run():

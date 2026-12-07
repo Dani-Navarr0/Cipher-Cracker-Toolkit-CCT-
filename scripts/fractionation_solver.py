@@ -17,6 +17,13 @@ KINDS = {
     "bifid": {"symbols": "ABCDEFGHIKLMNOPQRSTUVWXYZ", "dims": 2, "side": 5},
     "trifid": {"symbols": "ABCDEFGHIJKLMNOPQRSTUVWXYZ+", "dims": 3, "side": 3},
 }
+# Default runs per period for Trifid. Measured (period 7, 300 letters, 12
+# planted keys): a run either reaches the exact cube or stays near-random
+# (2-10 of 27 cells right); success per run grows with its length (1% at
+# 50,000 steps, 3% at 100,000, 12.5% at 400,000, 29% at 1,600,000), which is
+# 2-3.3% per 100,000 steps at every length, so the menu keeps 400,000 steps
+# and raises the run count.
+TRIFID_RUNS = 16
 
 
 def to_symbols(text, kind):
@@ -117,8 +124,13 @@ def run():
         periods = list(range(3, 13)) + [0]
     steps = input("Annealing steps per run (Enter = 400,000): ").strip().replace(",", "")
     steps = int(steps) if steps.isdigit() else 400_000
-    runs = input("Runs per period (Enter = 4): ").strip()
-    runs = int(runs) if runs.isdigit() and int(runs) > 0 else 4
+    default_runs = TRIFID_RUNS if kind == "trifid" else 4
+    if kind == "trifid":
+        print(f"{GREY}Trifid runs either find the cube exactly or end far from it, and most end far from it "
+              f"(period 7, 300 letters, 400,000 steps: 12 of 96 runs over 12 planted keys), so it needs many "
+              f"runs per period.{RESET}")
+    runs = input(f"Runs per period (Enter = {default_runs}): ").strip()
+    runs = int(runs) if runs.isdigit() and int(runs) > 0 else default_runs
     jobs = [{'ciphertext': text, 'period': p, 'kind': kind, 'iterations': steps, 'seed': random.randrange(2 ** 32)}
             for p in periods for _ in range(runs)]
     import compute

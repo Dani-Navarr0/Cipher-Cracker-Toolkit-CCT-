@@ -395,3 +395,43 @@ Tools are grouped in attack order and numbered by tens (README, Features). After
 
 - Trifid: not solved (above).
 - Gromark Solver: the alphabet climb stalls in some runs (5 of 7 exact in one review; 2 stopped at the complementary key, 88-93% of letters); short texts such as tool 71's 78-letter test case are not solved.
+
+## 10. Stage 6 (2026-12-07): verification of the new solvers, Gromark restart stage
+
+### 10.1 Method
+
+The Bifid / Trifid (53), Four-Square (52) and Gromark (34) solvers were run through their own `solve()` functions on planted ciphertexts: four English texts (the test passage of `tests/test_cipher_profile.py` and three other passages), seeded random keys, 8 worker processes. A run counts as solved when its plaintext equals the planted one. The encryption conventions were first checked against published examples: Trifid against the Wikipedia example (key FELIX MARIE DELASTELLE, period 5, AIDETOILECIELTAIDERA → FMJFVOISSUFTFPUFEQQC), Gromark against the ACA example (keyword ENIGMA, primer 23452) and the Four-Square decryption against the Wikipedia example (EXAMPLE / KEYWORD); that example's squares omit Q, so it matches only with a Q-less alphabet, which the toolkit (J merged into I) does not offer.
+
+### 10.2 Results
+
+| Solver | Setting | Result |
+|---|---|---|
+| Bifid, period 7 | 300 letters, 400,000 steps, 16 runs per text | 12, 13, 10 and 16 of 16 (51/64); the best-scoring run was right on all 4 texts |
+| Bifid, period unknown | menu default: periods 3-12 and 0, 4 runs each | right period and plaintext on top in 4 of 4 (periods 5, 7, 10, whole text); fitness of the best wrong period 80.3-85.9 against 216.5-234.9 for the right one |
+| Trifid, period 7 | 300 letters, 400,000 steps, 12 keys x 8 runs | 12 of 96 runs; 6 of 12 keys solved at least once |
+| Four-Square | 300 letters, 1,000,000 steps, 16 runs per text | 11, 13, 12 and 15 of 16 (51/64); best-scoring run right on all 4 texts |
+| Gromark (before this stage's change) | 250 / 400 letters, 4 cases each | 8 of 8 exact |
+
+The earlier figures (Bifid 16/16 and Trifid 0/16 on one text) were single cases: on the test passage with its first planted key this stage also measured Trifid 0 of 16, but other keys were solved.
+
+**Trifid.** Failed runs end near-random (2-10 of 27 cells right after allowing for the 6 equivalent cubes; fitness 65-93 against about 227-235 for the true plaintext), so there is no near-miss to repair. N-gram size and start temperature did not clearly help: 3-grams 11 of 96, 4-grams 19 and 18 (at start temperatures 10 and 15.6; 12 against 19 is not a significant difference at this sample size), 5-grams at start temperatures 5, 10, 20 and 40: 11, 12, 3 and 12 of 96. Success per run grows with its length: 1.0% at 50,000 steps, 2.9% at 100,000, 12.5% at 400,000, 29% at 1,600,000, which is 2-3.3% per 100,000 steps at every length. **Change:** the menu's default for Trifid is now 16 runs per period (`TRIFID_RUNS`; Bifid stays at 4) and the menu says why.
+
+**Gromark.** On the test passage (60 seeded alphabet/primer pairs per length), the climb from `initial_s` at the true primer stalled in 18 of 60 cases at 150 letters and 35 of 60 at 120 letters, which caps the solver whatever the screen does. Climbs from random alphabets at the true primer reach the key in 10-72% of tries (16 cases, 100-150 letters), and a stalled true primer still ranked 1st-216th of the 6,000 first climbs. **Change:** a restart stage in C (`cct_gromark_restarts`, `gromark_solver.restart_primers`): the best 300 first climbs are climbed again from 16 random alphabets each, then from the complementary key of the best (other direction, primer digits (base - d) mod base, alphabet shifted by sign x base; chain addition is linear, so this key misreads exactly the letters under keystream digit 0). It fixed 18 of 18 stalls at 150 letters and 33 of 35 at 120 letters; started from the complementary primer alone it fixed 18 of 18 and 30 of 35. `solve()` now returns the best 50 distinct plaintexts.
+
+| Gromark, same 8 planted cases per length | Before | After |
+|---|---|---|
+| 100 letters | 2 of 8 exact | 3 of 8 |
+| 120 letters | 4 of 8 | 8 of 8 |
+| 150 letters | 7 of 8 | 8 of 8 |
+| 250 letters (4 cases) | 4 of 4 | 4 of 4 |
+
+A solve now takes roughly 1.3-2 times as long (150 letters: 5.7-8.5 s before, 12.9-17.5 s after; 250 letters: 7.0-15.5 s before, 11.3-22.4 s after; 8 workers).
+
+### 10.3 Tests
+
+Added to `tests/test_c_keystream.py`: the restart stage recovers a planted 150-letter case whose first climb stalls (25% of letters); the complementary key misreads exactly the letters under digit 0 and climbs back to the true key with no random starts; results do not depend on how candidates are batched; a full `solve()` recovers the stalled case and returns distinct plaintexts; `restart_primers` and `cct_gromark_restarts` refuse bad input.
+
+### 10.4 Open
+
+- Trifid: solvable but not reliably (above).
+- Gromark: short texts. At 100 letters 3 of 8 cases were solved; in at least 2 of the 5 failures the true primer was outside the screen's 3,000 (ranked 5,176th and 12,549th; the others were not measured). Tool 71's 78-letter text is still not solved: the true key scores 226.6 against 167 for the best found, but its first climb ranks 2,301st of 6,000 and 1 in 200 random-start climbs reaches it, so it needs a different alphabet search (for example annealing), not more restarts.

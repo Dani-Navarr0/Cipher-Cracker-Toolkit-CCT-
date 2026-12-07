@@ -363,6 +363,9 @@ class GromarkTests(unittest.TestCase):
                      lambda: g.screen_primers(cipher, 40, 3, 1, 2),
                      lambda: g.refine_primers(cipher, [1, 2], 10, 1, 1, fit),
                      lambda: g.refine_primers(bad, [1, 2], 10, 5, 1, fit),
+                     lambda: g.restart_primers(cipher, [(1, 1, [0] * 26)], 10, 5, fit),
+                     lambda: g.restart_primers(cipher, [(1, 1, list(range(26)))], 10, 1, fit),
+                     lambda: g.restart_primers(bad, [(1, 1, list(range(26)))], 10, 5, fit),
                      lambda: g.solve(cipher, plen=1, workers=1)):
             with self.assertRaises(ValueError):
                 call()
@@ -385,6 +388,18 @@ class GromarkTests(unittest.TestCase):
         self.assertEqual(initial(g._u8(cipher), len(cipher), digits, 10, 1, logp, out), -1)
         self.assertEqual(initial(g._u8(bad), len(bad), (ctypes.c_int32 * len(bad))(), 10, 1, logp, out), -1)
         self.assertEqual(list(out), list(range(26)))
+        restarts = native.function("cct_gromark_restarts", None,
+                                   [g._P8, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, g._P64, g._P32,
+                                    ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64, g._P8, ctypes.c_int32,
+                                    ctypes.c_double, ctypes.c_double, ctypes.c_int32, g._P8, g._PF])
+        scores, keep, size, weight, fixed = g._fitness_args(fitness())
+        for codes, plen in ((bad, 5), (cipher, 1)):
+            primers, signs = (ctypes.c_int64 * 1)(12345), (ctypes.c_int32 * 1)(1)
+            s_io, fit_io = (ctypes.c_uint8 * 26)(*range(26)), (ctypes.c_double * 1)(0.0)
+            restarts(g._u8(codes), len(codes), 10, plen, primers, signs, 1, 2, 1, scores, size, weight, fixed, 30,
+                     s_io, fit_io)
+            self.assertTrue(math.isnan(fit_io[0]))
+            self.assertEqual((primers[0], signs[0], list(s_io)), (12345, 1, list(range(26))))
 
     def test_solve_planted_both_directions(self):
         """Full ciphertext-only run (screen + refine in C, two worker processes)."""
@@ -395,6 +410,69 @@ class GromarkTests(unittest.TestCase):
             self.assertEqual(best[4], PLAINTEXT[:250])
             self.assertEqual((best[1], best[2]), ("".join(map(str, primer)), sign))
             self.assertEqual(best[3], alphabet)
+
+    def stalled_case(self):
+        """150 letters where the climb from initial_s at the true primer stalls
+        (25% of letters right; found by searching seeds 0-59: 18 of those 60
+        cases stall at 150 letters)."""
+        import gromark_solver as g
+        rng = random.Random(1)
+        alphabet = "".join(rng.sample(g.ALPHABET, 26))
+        primer = [rng.randrange(10) for _ in range(5)]
+        return g.encrypt(PLAINTEXT[:150], primer, alphabet), primer
+
+    def test_restart_stage_escapes_a_stalled_climb(self):
+        import gromark_solver as g
+        fit = fitness()
+        cipher, primer = self.stalled_case()
+        digits = g.keystream(primer, 150)
+        _, stalled, plain = g.refine(cipher, digits, g.initial_s(cipher, digits, 10), fit)
+        self.assertNotEqual(plain, PLAINTEXT[:150])
+        number = int("".join(map(str, primer)))
+        (score, out_number, sign, s), = g.restart_primers(cipher, [(number, 1, stalled)], 10, 5, fit, restarts=16)
+        self.assertEqual((out_number, sign), (number, 1))
+        self.assertEqual(g.decrypt_with_s(cipher, s, digits, 1), PLAINTEXT[:150])
+        self.assertAlmostEqual(score, fit(PLAINTEXT[:150]), places=9)
+
+    def test_complement_climb_returns_the_true_key(self):
+        """The complementary key (other direction, primer -d mod 10, alphabet
+        positions - 10) misreads exactly the letters under keystream digit 0;
+        the restart stage climbs from it to the true key, with no random starts."""
+        import gromark_solver as g
+        fit = fitness()
+        cipher, alphabet = self.planted(n=250)
+        s_true = [alphabet.index(chr(65 + c)) for c in range(26)]
+        digits = g.keystream([2, 3, 4, 5, 2], 250)
+        comp = int("".join(str((-d) % 10) for d in (2, 3, 4, 5, 2)))
+        s_comp = [(x - 10) % 26 for x in s_true]
+        comp_plain = g.decrypt_with_s(cipher, s_comp, g.keystream(g.primer_digits(comp, 5, 10), 250), -1)
+        self.assertEqual([i for i in range(250) if comp_plain[i] != PLAINTEXT[i]],
+                         [i for i, d in enumerate(digits) if d == 0])
+        (score, number, sign, s), = g.restart_primers(cipher, [(comp, -1, s_comp)], 10, 5, fit, restarts=0)
+        self.assertEqual((number, sign, s), (23452, 1, s_true))
+        self.assertAlmostEqual(score, fit(PLAINTEXT[:250]), places=9)
+
+    def test_restart_results_do_not_depend_on_batching(self):
+        import gromark_solver as g
+        fit = fitness()
+        cipher, _ = self.planted(n=120)
+        candidates = []
+        for number, sign in ((23452, 1), (11111, -1), (31415, 1)):
+            digits = g.keystream(g.primer_digits(number, 5, 10), 120)
+            candidates.append((number, sign, g.initial_s(cipher, digits, 10, sign)))
+        together = g.restart_primers(cipher, candidates, 10, 5, fit, restarts=4, seed=9)
+        apart = [g.restart_primers(cipher, [c], 10, 5, fit, restarts=4, seed=9)[0] for c in candidates]
+        self.assertEqual(together, apart)
+
+    def test_solve_recovers_a_stalled_primer(self):
+        """Full run on the stalled case: the restart stage finds the true key, and
+        every returned plaintext is distinct."""
+        import gromark_solver as g
+        cipher, primer = self.stalled_case()
+        results = g.solve(cipher, workers=2)
+        self.assertEqual(results[0][4], PLAINTEXT[:150])
+        self.assertEqual((results[0][1], results[0][2]), ("".join(map(str, primer)), 1))
+        self.assertEqual(len({r[4] for r in results}), len(results))
 
 
 class GromarkTranspositionTests(unittest.TestCase):
@@ -429,7 +507,10 @@ class GromarkTranspositionTests(unittest.TestCase):
         """Tool 71's cipher (keyword-columnar alphabet GRONSFELD, primer 32941,
         p = CA.index(c) - d) at 250 letters is solved ciphertext-only by tool 34.
         (Measured: tool 34 does NOT solve tool 71's 78-letter known-answer text;
-        the true primer ranks 729th in the screen but the alphabet climb stalls.)"""
+        the true primer ranks 729th in the screen but the alphabet climb stalls.
+        The restart stage does not fix it: the true primer's first climb ranks
+        2,301st of 6,000, below the 300 restarted, and only 1 in 200 climbs from
+        random alphabets at the true primer reaches the key.)"""
         import Gromark_transposition as gt
         import gromark_solver as g
         from ngram_scoring import codes_to_text
