@@ -1,17 +1,23 @@
-"""Compute settings: how many worker processes the toolkit's searches may use,
-and at what priority, so a long search does not make the computer unusable.
+"""Per-machine settings, saved in cct_settings.json at the repository root
+(git-ignored).
 
-The setting is chosen at launch (Enter keeps the saved one) and can be changed
-from the menu (46 Compute Settings, or P). Every parallel search asks
-``workers()`` for its process count. Saved in cct_settings.json at the
-repository root (git-ignored).
+Compute: how many worker processes the toolkit's searches may use, and at
+what priority, so a long search does not make the computer unusable. It is
+chosen at launch (Enter keeps the saved one) and can be changed from the menu
+(92 Compute Settings, or P). Every parallel search asks ``workers()`` for its
+process count.
+
+Language: the language of the plaintext, which the tools that use the
+default n-gram model score against (ngram_scoring.default_ngram_path). At
+launch ``startup_prompt`` applies the saved language, English when none is
+saved or the saved name is not available, and it replaces any CCT_LANGUAGE
+value inherited from the shell. Menu key L changes it (``choose_language``).
 """
 import json
 import os
 import platform
-import sys
 
-from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option
+from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option, width
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SETTINGS_PATH = os.path.join(ROOT, "cct_settings.json")
@@ -135,6 +141,78 @@ def apply_priority(priority=None):
         pass
 
 
+# ---------------------------------------------------------------- language
+
+def saved_language() -> str:
+    """The language saved for this machine: 'english' when none is saved or
+    the saved name is not one of ngram_scoring.languages()."""
+    import ngram_scoring
+    name = load().get("language")
+    name = name.strip().lower() if isinstance(name, str) else ""
+    return name if name in ngram_scoring.languages() else "english"
+
+
+def apply_language(name=None) -> str:
+    """Make ``name`` (default: the saved language) the session language and
+    return it. ngram_scoring.set_language stores it in the CCT_LANGUAGE
+    environment variable, which worker processes started afterwards inherit.
+    Raises ValueError for a name that is not an available language."""
+    import ngram_scoring
+    ngram_scoring.set_language(saved_language() if name is None else name)
+    return ngram_scoring.current_language()
+
+
+def save_language(name) -> str:
+    """Apply ``name`` and save it for this machine, keeping the other settings.
+    Returns the language; raises ValueError (nothing applied or saved) for an
+    unknown name and OSError when the file cannot be written."""
+    name = apply_language(name)
+    settings = dict(load())
+    settings["language"] = name
+    save(settings)
+    return name
+
+
+def choose_language():
+    """Menu key L: list the languages and apply and save the one chosen.
+    Returns the chosen language, or None when Enter keeps the current one."""
+    import ngram_scoring
+    names = ngram_scoring.languages()
+    current = ngram_scoring.current_language()
+    banner("Language", "The language of the plaintext")
+    print(f"\n  {GREY}Tools that use the default n-gram model score candidates against this\n"
+          f"  language. English is the default and the only language with 2-, 3-, 4- and\n"
+          f"  6-gram models; the others have a 5-gram model (N-grams/Languages). The\n"
+          f"  choice is saved for this machine.{RESET}\n")
+    cell = max(len(name) for name in names) + 2
+    per_row = max(1, (width() - 2) // (cell + 5))
+    cells = [f"{YELLOW}[{number:>2}]{RESET} {GREEN if name == current else ''}{name.capitalize():<{cell}}{RESET}"
+             for number, name in enumerate(names, 1)]
+    for start in range(0, len(cells), per_row):
+        print("  " + "".join(cells[start:start + per_row]))
+    print(f"\n  Current: {GREEN}{current.capitalize()}{RESET}")
+    while True:
+        answer = input(f"Language number or name (Enter = keep {current.capitalize()}): ").strip().lower()
+        if not answer:
+            return None
+        if answer.isdecimal():
+            chosen = names[int(answer) - 1] if 1 <= int(answer) <= len(names) else None
+        else:
+            matches = [name for name in names if name.startswith(answer)]
+            chosen = answer if answer in names else matches[0] if len(matches) == 1 else None
+        if chosen:
+            break
+        print(f"{YELLOW}Type a number from 1 to {len(names)}, or a language name.{RESET}")
+    try:
+        save_language(chosen)
+    except OSError as error:
+        print(f"{YELLOW}{chosen.capitalize()} applies to this session only: the setting could not be saved "
+              f"({error}).{RESET}")
+    else:
+        print(f"{GREEN}Language: {chosen.capitalize()} (saved for this machine).{RESET}")
+    return chosen
+
+
 # ---------------------------------------------------------------- screens
 
 def _gb(value):
@@ -184,12 +262,12 @@ def configure(first_time=False):
         settings["workers"] = options[("light", "balanced", "heavy")[int(choice) - 1]]
     elif choice == "4":
         text = input(f"Number of workers (1-{cpus}): ").strip()
-        if text.isdigit() and 1 <= int(text) <= cpus:
+        if text.isdecimal() and 1 <= int(text) <= cpus:
             settings["workers"] = int(text)
         else:
             print(f"{RED}Not a number from 1 to {cpus}; keeping {current}.{RESET}")
             settings["workers"] = current
-    elif choice.isdigit() and 1 <= int(choice) <= cpus:
+    elif choice.isdecimal() and 1 <= int(choice) <= cpus:
         settings["workers"] = int(choice)
     else:
         settings["workers"] = current
@@ -212,12 +290,18 @@ def configure(first_time=False):
 
 
 def startup_prompt(interactive=True):
-    """At launch: on the first run (no saved setting) show the hardware and ask;
+    """At launch: apply the saved priority and language. Then, interactively,
+    on the first run (no saved compute setting) show the hardware and ask;
     later, show the saved setting in one line (Enter keeps it, C changes it)."""
     apply_priority()
+    language = apply_language()
     if not interactive:
         return
     settings = load()
+    saved = settings.get("language")
+    if saved is not None and str(saved).strip().lower() != language:
+        print(f"{YELLOW}The saved language {saved!r} is not available; using English "
+              f"(menu key L changes it).{RESET}")
     if "workers" in settings:
         cpus = available_cpus()
         print(f"\n{CYAN}Compute:{RESET} up to {YELLOW}{workers()}{RESET} of {cpus} threads, "

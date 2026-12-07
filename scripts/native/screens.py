@@ -13,9 +13,12 @@ the original Python generators of transposition_families yielded them.
 Raises native.NativeUnavailable when the C library is not built.
 """
 import ctypes
+import string
 from array import array
 
 import native
+from native.fast import _scores_pointer
+from ngram_scoring import text_to_codes
 
 _i32, _i64, _f64, _u64 = ctypes.c_int32, ctypes.c_int64, ctypes.c_double, ctypes.c_uint64
 _P8, _P32, _P64, _PF = (ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(_i32), ctypes.POINTER(_i64),
@@ -52,25 +55,21 @@ def sub_of(ident):
     return (ident >> 1) & (SUB_LIMIT - 1)
 
 
-def _fn(name, restype, argtypes):
-    return native.function(name, restype, argtypes)
-
-
 def _run():
-    return _fn("cct_screens_run", _i64, [_P8, _i32, _P32, _i32, _i64, _P32, _i32, _VP, _i32, _f64, _f64, _i32,
-                                         _PF, _P64, _P32, _i64])
+    return native.function("cct_screens_run", _i64, [_P8, _i32, _P32, _i32, _i64, _P32, _i32, _VP, _i32, _f64,
+                                                     _f64, _i32, _PF, _P64, _P32, _i64])
 
 
 def _sources():
-    return _fn("cct_screens_sources", _i64, [_i32, _P32, _i32, _i64, _P32, _P32, _P64, _i64])
+    return native.function("cct_screens_sources", _i64, [_i32, _P32, _i32, _i64, _P32, _P32, _P64, _i64])
 
 
 def _plain():
-    return _fn("cct_screens_plain", _i32, [_P8, _i32, _P32, _i32, _P32, _P64, _i32, _P8])
+    return native.function("cct_screens_plain", _i32, [_P8, _i32, _P32, _i32, _P32, _P64, _i32, _P8])
 
 
 def _max_sources():
-    return _fn("cct_screens_max_sources", _i64, [_P32, _i32])
+    return native.function("cct_screens_max_sources", _i64, [_P32, _i32])
 
 
 def _check(code):
@@ -79,33 +78,11 @@ def _check(code):
     return code
 
 
-_scores_cache = {}
-
-
-def scores_pointer(scores):
-    """A pointer to an n-gram table (bytes or bytearray), kept alive per table."""
-    cached = _scores_cache.get(id(scores))
-    if cached is not None and cached[0] is scores:
-        return cached[1]
-    if isinstance(scores, bytearray):
-        keep = (ctypes.c_uint8 * len(scores)).from_buffer(scores)
-    else:
-        keep = ctypes.c_char_p(bytes(scores))
-    pointer = ctypes.cast(keep, _VP)
-    _scores_cache[id(scores)] = (scores, pointer, keep)
-    return pointer
-
-
 def _ptr32(values):
     """ctypes int32 pointer to an array('i') (no copy)."""
     if not len(values):
         values = array("i", [0])
     return (_i32 * len(values)).from_buffer(values), values
-
-
-def _u8(data):
-    data = bytes(data)
-    return (ctypes.c_uint8 * max(1, len(data))).from_buffer_copy(data or b"\0")
 
 
 def fitness_parameters(fitness, codes):
@@ -275,8 +252,9 @@ class Sources:
         out_scores, out_ids, count = (_f64 * capacity)(), (_i64 * capacity)(), _i32(0)
         fields, keep_f = _ptr32(self.fields)
         keys, keep_k = _ptr32(self.keys)
-        tested = _check(_run()(_u8(codes), n, fields, len(self.meta), rec_base, keys, text, scores_pointer(scores),
-                               size, factor, weight, top, out_scores, out_ids, ctypes.byref(count), capacity))
+        tested = _check(_run()(native.u8(codes), n, fields, len(self.meta), rec_base, keys, text,
+                               _scores_pointer(scores), size, factor, weight, top, out_scores, out_ids,
+                               ctypes.byref(count), capacity))
         return tested, list(zip(out_scores[:count.value], out_ids[:count.value]))
 
     def plain(self, codes, ids):
@@ -297,7 +275,7 @@ class Sources:
             buffer = (ctypes.c_uint8 * (n * len(family)))()
             fields, keep_f = _ptr32(self.fields)
             keys, keep_k = _ptr32(self.keys)
-            _check(_plain()(_u8(codes), n, fields, len(self.meta), keys, wanted, len(family), buffer))
+            _check(_plain()(native.u8(codes), n, fields, len(self.meta), keys, wanted, len(family), buffer))
             data = bytes(buffer)
             for j, k in enumerate(family):
                 out[k] = data[j * n:(j + 1) * n]
@@ -315,7 +293,8 @@ def keyword_sources(n, words):
     fields = array("i", bytes(4 * REC_FIELDS * max(1, records)))
     keys = array("i", bytes(4 * max(1, 2 * sum(lengths))))
     owner = array("i", bytes(4 * max(1, records)))
-    kernel = _fn("cct_screens_keyword_records", _i64, [ctypes.c_char_p, _P32, _i32, _i32, _P32, _P32, _P32])
+    kernel = native.function("cct_screens_keyword_records", _i64,
+                             [ctypes.c_char_p, _P32, _i32, _i32, _P32, _P32, _P32])
     lengths_p, keep_l = _ptr32(lengths)
     fields_p, keep_f = _ptr32(fields)
     keys_p, keep_k = _ptr32(keys)
@@ -339,15 +318,16 @@ def _plain_value(value):
 # ------------------------------------------------------------------ statistics
 
 def _periodicity():
-    return _fn("cct_screens_periodicity", _i32, [_P8, _i32, _i32, _i32, _u64, _P8, _PF, _PF, _PF])
+    return native.function("cct_screens_periodicity", _i32, [_P8, _i32, _i32, _i32, _u64, _P8, _PF, _PF, _PF])
 
 
 def _text_stats():
-    return _fn("cct_screens_text_stats", None, [_P8, _i32, _i32, _VP, _i32, _f64, _PF, _PF, _PF, _PF, _PF])
+    return native.function("cct_screens_text_stats", None,
+                           [_P8, _i32, _i32, _VP, _i32, _f64, _PF, _PF, _PF, _PF, _PF])
 
 
 def _reference_samples():
-    return _fn("cct_screens_reference_samples", None, [_P8, _i32, _i32, _u64, _P8, _P8])
+    return native.function("cct_screens_reference_samples", None, [_P8, _i32, _i32, _u64, _P8, _P8])
 
 
 def periodicity(codes, max_period, english, seed):
@@ -360,7 +340,8 @@ def periodicity(codes, max_period, english, seed):
     values = (_f64 * max(1, max_period))()
     chance = (_f64 * max(1, max_period * samples))()
     eng = (_f64 * max(1, max_period * samples))()
-    if _periodicity()(_u8(codes), n, max_period, samples, seed, _u8(b"".join(english)), values, chance, eng):
+    if _periodicity()(native.u8(codes), n, max_period, samples, seed, native.u8(b"".join(english)), values, chance,
+                      eng):
         raise MemoryError("periodicity: out of memory")
     rows = [(list(chance[p * samples:(p + 1) * samples]), list(eng[p * samples:(p + 1) * samples]))
             for p in range(max_period)]
@@ -372,7 +353,7 @@ def text_stats(texts, length, fitness, english_percent, wanted=("ioc", "chi", "a
     count = len(texts)
     outs = {name: (_f64 * max(1, count))() for name in ("ioc", "chi", "adjacency", "fitness")}
     pointers = [outs[name] if name in wanted else None for name in ("ioc", "chi", "adjacency", "fitness")]
-    _text_stats()(_u8(b"".join(texts)), count, length, scores_pointer(fitness.scores), fitness.size,
+    _text_stats()(native.u8(b"".join(texts)), count, length, _scores_pointer(fitness.scores), fitness.size,
                   fitness.entropy_weight, (_f64 * 26)(*english_percent), *pointers)
     return {name: list(outs[name][:count]) for name in wanted}
 
@@ -382,7 +363,7 @@ def reference_samples(english, length, seed):
     count = len(english)
     shuffled = (ctypes.c_uint8 * max(1, count * length))()
     uniform = (ctypes.c_uint8 * max(1, count * length))()
-    _reference_samples()(_u8(b"".join(english)), count, length, seed, shuffled, uniform)
+    _reference_samples()(native.u8(b"".join(english)), count, length, seed, shuffled, uniform)
     a, b = bytes(shuffled), bytes(uniform)
     return ([a[i * length:(i + 1) * length] for i in range(count)],
             [b[i * length:(i + 1) * length] for i in range(count)])
@@ -393,14 +374,16 @@ def reference_samples(english, length, seed):
 class PatternDictionary:
     """A word list in C form for pattern_isomorphism: letter codes, offsets and
     every word's score (cct_pattern_word_scores: mean n-gram score; words shorter
-    than the n-gram size score 120 when listed in ``short_common``, else 60)."""
+    than the n-gram size score 120 when listed in ``short_common``, else 60).
+    Dictionary and cipher words are A-Z; pattern_isomorphism writes a cipher of
+    other symbols (at most 26) in A-Z before calling matches() or solve()."""
 
     def __init__(self, words, ngram_scores, size, short_common=()):
         native.require()
         if any(not (w.isascii() and w.isalpha() and w.isupper()) for w in words):
             raise ValueError("dictionary words must be A-Z")
         self.words = list(words)
-        self.letters = _u8(b"".join(w.encode("ascii") for w in self.words).translate(_PACK))
+        self.letters = native.u8(text_to_codes("".join(self.words)))
         offsets = array("i", [0])
         for word in self.words:
             offsets.append(offsets[-1] + len(word))
@@ -408,22 +391,23 @@ class PatternDictionary:
         self.offsets = (_i32 * len(offsets)).from_buffer(offsets)
         common = bytearray(26 * 27)
         for word in short_common:
-            codes = word.encode("ascii").translate(_PACK)
+            codes = _codes(word)
             if len(codes) == 1:
                 common[codes[0] * 27 + 26] = 1
             elif len(codes) == 2:
                 common[codes[0] * 27 + codes[1]] = 1
         self.scores = (_f64 * max(1, len(self.words)))()
-        _fn("cct_pattern_word_scores", None, [_P8, _P32, _i32, _VP, _i32, _P8, _PF])(
-            self.letters, self.offsets, len(self.words), scores_pointer(ngram_scores), size, _u8(common), self.scores)
+        native.function("cct_pattern_word_scores", None, [_P8, _P32, _i32, _VP, _i32, _P8, _PF])(
+            self.letters, self.offsets, len(self.words), _scores_pointer(ngram_scores), size, native.u8(common),
+            self.scores)
 
     def matches(self, word, limit):
         """(number of dictionary words with the letter pattern of ``word``, the best
         ``limit`` of them, best score first; ties in dictionary order)."""
         codes = _codes(word)
         out = (_i32 * max(1, limit))()
-        total = _fn("cct_pattern_matches", _i32, [_P8, _P32, _i32, _PF, _P8, _i32, _i32, _P32])(
-            self.letters, self.offsets, len(self.words), self.scores, _u8(codes), len(codes), limit, out)
+        total = native.function("cct_pattern_matches", _i32, [_P8, _P32, _i32, _PF, _P8, _i32, _i32, _P32])(
+            self.letters, self.offsets, len(self.words), self.scores, native.u8(codes), len(codes), limit, out)
         if total < 0:
             raise MemoryError("word pattern matches: out of memory")
         return total, [self.words[i] for i in out[:min(total, limit)]]
@@ -440,21 +424,19 @@ class PatternDictionary:
             offsets.append(offsets[-1] + len(c))
         forward = (ctypes.c_uint8 * (26 * beam))()
         scores = (_f64 * beam)()
-        count = _fn("cct_pattern_solve", _i32, [_P8, _P32, _i32, _PF, _P8, _P32, _i32, _i32, _i32, _P8, _PF])(
-            self.letters, self.offsets, len(self.words), self.scores, _u8(b"".join(codes)),
+        count = native.function("cct_pattern_solve", _i32,
+                                [_P8, _P32, _i32, _PF, _P8, _P32, _i32, _i32, _i32, _P8, _PF])(
+            self.letters, self.offsets, len(self.words), self.scores, native.u8(b"".join(codes)),
             (_i32 * len(offsets)).from_buffer(offsets), len(codes), beam, per_word, forward, scores)
         if count < 0:
             raise (MemoryError if count == -4 else ValueError)(f"word pattern search failed ({count})")
-        upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        upper = string.ascii_uppercase
         return [(scores[b], {upper[c]: upper[forward[b * 26 + c]] for c in range(26) if forward[b * 26 + c] < 26})
                 for b in range(count)]
 
 
-_PACK = bytes.maketrans(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ", bytes(range(26)))
-
-
 def _codes(word):
-    """Letter codes of an A-Z word (ValueError for anything else)."""
+    """Letter codes 0-25 of an A-Z word (ValueError for anything else)."""
     if not (word.isascii() and word.isalpha() and word.isupper()):
         raise ValueError(f"not an A-Z word: {word!r}")
-    return word.encode("ascii").translate(_PACK)
+    return text_to_codes(word)

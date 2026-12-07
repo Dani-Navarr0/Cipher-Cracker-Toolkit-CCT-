@@ -1,86 +1,22 @@
-from typing import List, Dict
-from functools import lru_cache
+from typing import Dict
 import os
-from utils.utils import get_input_ciphertexts
+from utils.utils import calculate_ioc, get_input_ciphertexts
 import attack_support
 from annealing import Schedule
 from periodic_solver import CANNOT_START, solve_periodic
-from ngram_scoring import DEFAULT_NGRAM_PATH, load_ngram_scores, score_text
+from ngram_scoring import default_ngram_path, load_ngram_scores, score_text
+from theme import RED, YELLOW, BLUE, CYAN, GREY, RESET, banner
 
-# --- KASISKI IMPORT ---
-try:
-    from scripts.kasiski import analyze_kasiski
-except ImportError:
-    try:
-        from kasiski import analyze_kasiski
-    except ImportError:
-        analyze_kasiski = None
+dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+RESULTS_TITLE = "Beaufort Cipher Brute-Force Results"
 
-# --- DUMMY UTILS CLASS (Maintained for standalone scoring compatibility) ---
-class DummyUtils:
-    def calculate_ioc(self, text: str) -> float:
-        text = text.upper()
-        text = ''.join(filter(str.isalpha, text))
-        n = len(text)
-        if n < 2: return 0.0
-        freqs = {}
-        for char in text:
-            freqs[char] = freqs.get(char, 0) + 1
-        numerator = sum(count * (count - 1) for count in freqs.values())
-        denominator = n * (n - 1)
-        return numerator / denominator if denominator > 0 else 0.0
-
-    def save_results_to_file(self, results: List[Dict], filename: str, include_phrases: bool = True):
-        try:
-            with open(filename, 'w', encoding='utf-8') as f:
-                f.write("Beaufort Cipher Brute-Force Results\n")
-                f.write("=====================================\n\n")
-                for result in results:
-                    f.write(f"Key: {result['key']}\n")
-                    if 'alphabet_used' in result:
-                        f.write(f"Alphabet: {result['alphabet_used']}\n")
-                    if 'ioc' in result:
-                        f.write(f"IoC Score: {result.get('ioc', 0):.4f}\n")
-                    if 'bigram_score' in result:
-                        f.write(f"N-gram Score: {result.get('bigram_score', 0):.2f}\n")
-                    if include_phrases and result.get('is_phrase_match'):
-                        f.write(f"Matched Phrases: {', '.join(result.get('matched_phrases', []))}\n")
-                    f.write(f"Plaintext: {result['plaintext']}\n")
-                    f.write("-" * 20 + "\n")
-            print(f"{GREEN}Results successfully saved to {filename}{RESET}")
-        except IOError as e:
-            print(f"{RED}Error saving file: {e}{RESET}")
-
-utils = DummyUtils()
-
-# --- COLOR CODES AND PATHS ---
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
-
-data_dir = os.path.join(os.path.dirname(__file__), "data")
-dictionary_path = os.path.join(data_dir, "words_alpha.txt")
-ngram_path = DEFAULT_NGRAM_PATH
-
-# --- SCORING FUNCTIONS ---
-@lru_cache(maxsize=None)
-def load_bigram_frequencies(file_path: str) -> Dict[str, float]:
-    return load_ngram_scores(file_path)
-
-def calculate_bigram_score(text: str, expected_freqs: Dict[str, float]) -> float:
-    return score_text(text, expected_freqs)
-
-# --- BEAUFORT CORE FUNCTIONS ---
-@lru_cache(maxsize=None)
-def get_alphabet(alphabet_str: str):
-    alphabet = alphabet_str.upper()
-    alphabet_dict = {char: i for i, char in enumerate(alphabet)}
-    return alphabet, alphabet_dict
 
 def decrypt_beaufort(ciphertext: str, key: str, alphabet_str: str) -> str:
     """
-    Beaufort Decryption: P = (K - C) mod 26
-    Notice this is different from Vigenere where P = (C - K) mod 26
+    Beaufort Decryption: P = (K - C) mod m, m = the alphabet length
+    (Vigenere is P = (C - K) mod m).
     """
-    alphabet, alphabet_dict = get_alphabet(alphabet_str)
+    alphabet, alphabet_dict = attack_support.get_alphabet(alphabet_str)
     alphabet_length = len(alphabet)
     key_shifts = [alphabet_dict.get(k, 0) for k in key.upper() if k in alphabet_dict]
     if not key_shifts: return ciphertext
@@ -109,69 +45,14 @@ def beaufort_rule(c: int, k: int, m: int) -> int:
 # The dictionary attack runs decrypt_beaufort's rule in C (attack_support).
 attack_support.register_kernel(decrypt_beaufort, beaufort_rule)
 
-load_dictionary = attack_support.load_dictionary
-contains_all_phrases = attack_support.contains_all_phrases
 
-def highlight_phrases(text: str, phrases: List[str]) -> str:
-    highlighted_text = text.lower()
-    if not phrases: return highlighted_text
-    for phrase in phrases:
-        phrase_lower = phrase.lower().replace(" ", "")
-        highlighted_text = highlighted_text.replace(phrase_lower, f"{RED}{phrase_lower}{RESET}")
-    return highlighted_text
+def run_dictionary_attack(ciphertext: str, alphabet_str: str, expected_freqs, config: Dict):
+    """Every word of the word list as the key (attack_support.dictionary_attack)."""
+    return attack_support.dictionary_attack(decrypt_beaufort, dictionary_path, ciphertext, alphabet_str,
+                                            expected_freqs, config)
 
-def run_dictionary_attack(ciphertext: str, alphabet_str: str, expected_freqs: Dict, config: Dict):
-    target_phrases = config.get('target_phrases', [])
-    specific_keys = config.get('specific_keys', [])
-    min_ioc = config.get('min_ioc', 0.065)
-    max_ioc = config.get('max_ioc', 0.070)
-    allowed_lengths = config.get('allowed_lengths', None)
-    
-    all_results = []
-    
-    if config.get('use_kasiski') and analyze_kasiski:
-        print(f"\n{CYAN}Running Kasiski Analysis to determine key length...{RESET}")
-        likely_lengths = analyze_kasiski(ciphertext)
-        if likely_lengths:
-            allowed_lengths = likely_lengths[:3]
-            print(f"{GREEN}Filtering dictionary to words of length: {allowed_lengths}{RESET}")
-        else:
-            print(f"{YELLOW}Kasiski did not find reliable lengths. Testing all dictionary words.{RESET}")
-    
-    if specific_keys:
-        print(f"\n{YELLOW}Checking specific keys...{RESET}")
-        for key in specific_keys:
-            # Keys the user typed explicitly are always reported.
-            result = attack_support.make_result(key, decrypt_beaufort(ciphertext, key, alphabet_str), expected_freqs, target_phrases)
-            all_results.append(result)
-            if result['is_phrase_match']: print(f"Phrase match found with specific key: {RED}{key}{RESET}")
 
-    print(f"{YELLOW}Loading dictionary for alphabet {alphabet_str[:10]}...{RESET}")
-    dictionary = load_dictionary(dictionary_path, alphabet_str, allowed_lengths=allowed_lengths)
-
-    if dictionary:
-        all_results.extend(attack_support.run_batches(
-            decrypt_beaufort, dictionary, ciphertext, alphabet_str, target_phrases, expected_freqs, min_ioc, max_ioc
-        ))
-
-    filtered_results = attack_support.sort_results(all_results)
-
-    if filtered_results:
-        print(f"\n{YELLOW}--- TOP 5 MATCHES ---{RESET}")
-        for i, result in enumerate(filtered_results[:5]):
-            range_marker = GREEN + " (IoC Match)" + RESET if min_ioc <= result['ioc'] <= max_ioc else ""
-            phrase_marker = YELLOW + " (Phrase Match)" + RESET if result['is_phrase_match'] else ""
-            highlighted = highlight_phrases(result['plaintext'], result['matched_phrases'])
-            print(f"Rank #{i+1}: Key: {YELLOW}{result['key']}{RESET}{phrase_marker}")
-            print(f"Scores: IoC: {YELLOW}{result['ioc']:.4f}{RESET}{range_marker} | N-gram: {YELLOW}{result['bigram_score']:.2f}{RESET}")
-            print(f"Text: {highlighted[:100]}...")
-            print(f"{GREY}-{'':-^30}{RESET}")
-    else:
-        print(f"{RED}NO SOLUTIONS FOUND in specified IoC range.{RESET}")
-        
-    return filtered_results
-
-def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_freqs: Dict, config: Dict):
+def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_freqs, config: Dict):
     """Anneal the key with the shared engine (geometric 20 -> 0.1 schedule).
 
     The previous loop started at temperature 1000 with linear cooling, which
@@ -182,7 +63,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
     restarts = config.get('restarts', 3)
 
     print(f"\n{BLUE}--- Simulated Annealing (Key Len: {key_length}, {restarts} restarts x {iterations:,} steps) ---{RESET}")
-    alphabet, _ = get_alphabet(alphabet_str)
+    alphabet, _ = attack_support.get_alphabet(alphabet_str)
     results = solve_periodic(
         ciphertext, alphabet, alphabet, key_length,
         beaufort_rule, expected_freqs, Schedule(iterations), restarts=restarts,
@@ -193,11 +74,11 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
 
     best_key = results[0][0]
     best_plaintext = decrypt_beaufort(ciphertext, best_key, alphabet_str).upper()
-    best_score = calculate_bigram_score(best_plaintext, expected_freqs)
+    best_score = score_text(best_plaintext, expected_freqs)
     print("\n" + "="*60)
     print(f"Final Best Key: {YELLOW}{best_key}{RESET}")
     print(f"N-gram Score: {YELLOW}{best_score:.2f}{RESET} (lower is better)")
-    print(f"IoC: {YELLOW}{utils.calculate_ioc(best_plaintext):.4f}{RESET}")
+    print(f"IoC: {YELLOW}{calculate_ioc(best_plaintext):.4f}{RESET}")
     print(f"Text: {best_plaintext}")
     if len(results) > 1:
         print(f"{GREY}Restart keys: {', '.join(key for key, _, _ in results)}{RESET}")
@@ -231,9 +112,8 @@ def run():
     else:
         alphabet_strs = ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 
-    expected_freqs = load_bigram_frequencies(ngram_path)
-    if not expected_freqs:
-        print(f"{RED}Warning: N-gram scores could not be loaded.{RESET}")
+    # Every attack scores with the session language's default model.
+    expected_freqs = load_ngram_scores(default_ngram_path())
 
     while True:
         print(f"\n{GREY}Current Configuration:{RESET}")
@@ -338,7 +218,7 @@ def run():
                         filename = f"beaufort_results_{i+1}.txt"
                     if not filename.endswith('.txt'):
                         filename += '.txt'
-                    utils.save_results_to_file(all_results_for_input, filename)
+                    attack_support.save_results(all_results_for_input, filename, RESULTS_TITLE, "N-gram Score")
                 
         print(f"\n{GREY}Batch processing complete.{RESET}")
 

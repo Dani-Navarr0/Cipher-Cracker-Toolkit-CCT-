@@ -18,12 +18,12 @@ native.NativeUnavailable with the build instructions.
 import ctypes
 import math
 
+from ngram_scoring import ENGLISH_FREQUENCIES
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-ENGLISH = [8.12, 1.49, 2.71, 4.32, 12.02, 2.30, 2.03, 5.92, 7.31, 0.10, 0.69, 3.98, 2.61,
-           6.95, 7.68, 1.82, 0.11, 6.02, 6.28, 9.10, 2.88, 1.11, 2.09, 0.17, 2.11, 0.07]
-LOGP = [math.log(f / 100) for f in ENGLISH]
+# Stage 1 (the primer screen) fits English letter frequencies.
+LOGP = [math.log(f / 100) for f in ENGLISH_FREQUENCIES]
 MAX_BASE = 32            # the C histograms hold 32 digit values
 REFINE_ROUNDS = 30
 SCREEN_CHUNK = 200_000   # primers per C call (progress line and Ctrl+C between calls)
@@ -320,7 +320,7 @@ def run():
     print(f"\n{BOLD}Best results{RESET}")
     for score, primer, sign, alphabet, plain in results[:6]:
         verdict = cp.judge(score, refs)
-        colour = GREEN if verdict == "reads as English" else YELLOW if verdict == "partly English" else GREY
+        colour = GREEN if verdict.startswith("reads") else YELLOW if verdict.startswith("partly") else GREY
         print(f"\nprimer {YELLOW}{primer}{RESET} ({'right' if sign == 1 else 'left'}), cipher alphabet "
               f"{CYAN}{alphabet}{RESET}  fitness {score:.1f} {colour}[{verdict}]{RESET}")
         print(f"   {codes_to_text(plain)[:100]}")

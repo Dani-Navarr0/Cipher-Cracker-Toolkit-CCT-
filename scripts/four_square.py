@@ -1,7 +1,6 @@
 """Four-square cipher: direct decryption with two keywords, or a keyless
 attack that anneals both key squares in C (native/digraphic.c), with several
 independent runs in parallel processes."""
-import os
 import random
 import time
 
@@ -71,13 +70,14 @@ def solve(ciphertext, iterations=1_000_000, seed=None):
     two cells of one square per move; cooling 20 -> 0.1; then a polish over all
     600 single swaps). Returns (fitness, TR key, BL key, plaintext)."""
     from native import digraphic
-    from ngram_scoring import DEFAULT_NGRAM_PATH, load_ngram_scores
+    from ngram_scoring import default_ngram_path, load_ngram_scores
     if seed is not None:
         random.seed(seed)
     first, second = _pairs(ciphertext)
     symbols = bytes(x for pair in zip(first, second) for x in pair)
-    # the model and weight of cipher_profile.fitness_function()
-    cipher = digraphic.make_cipher(digraphic.FOURSQUARE, symbols, 25, TO_AZ, load_ngram_scores(DEFAULT_NGRAM_PATH))
+    # the session language's default model and the weight of cipher_profile.fitness_function();
+    # worker processes inherit the session language (CCT_LANGUAGE)
+    cipher = digraphic.make_cipher(digraphic.FOURSQUARE, symbols, 25, TO_AZ, load_ngram_scores(default_ngram_path()))
     start = [random.sample(range(25), 25), random.sample(range(25), 25)]
     final, squares = digraphic.anneal(cipher, start, iterations, 20.0, 0.1, random.getrandbits(64), polish_rounds=10)
     keys = ["".join(ALPHABET[x] for x in squares[k]) for k in (0, 1)]

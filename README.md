@@ -9,7 +9,9 @@ An open source comprehensive, powerful command-line toolkit for classical crypta
 Menu numbers are in parentheses.
 
 ### 1. Substitution ciphers
-* **Caesar** (11), **Affine** (12), **Substitution Solver** (13: simulated annealing, can restore word spacing) and **Word Pattern Attack** (14: texts that keep their word breaks).
+* **Caesar** (11) and **Affine** (12), also for numbers that stand for letters (A=1, shifted, backward; 26- or 25-letter alphabets).
+* **Substitution Solver** (13): simple or homophonic keys on any symbols (letters, digits, signs such as `+`, or numbers), several ciphertexts with one key solved together (a .txt file with one per line), in any language with a model; simulated annealing in C, parallel passes that report how many agree.
+* **Word Pattern Attack** (14): texts that keep their word breaks, written in letters or other symbols.
 * **Vigenère Auto-Solver** (21: key length and key from letter frequencies, Vigenère and Beaufort).
 * **Vigenère** (22), **Beaufort** (23), **Porta** (24): known key, dictionary attack or annealing. **Gronsfeld** (25): known key, exhaustive search (keys up to 8 digits) or annealing. 22, 23 and 25 take any alphabet of 1-256 symbols; Porta uses A-Z.
 * **Quagmire I-III** (26): a periodic key on keyword-mixed alphabets, with every dictionary word of 3-14 letters (or your own keywords) tried as the alphabet keyword.
@@ -20,23 +22,26 @@ Menu numbers are in parentheses.
 * **Known key:** Gromark (71, decrypt only), Bifid (72, whole text as one block), Polybius (73); **Modular Add / Subtract** (74) and **XOR** (75) also try every word of a word list as the key.
 
 ### 2. Transposition ciphers
-* **Rail Fence** (41: ranks every rail count and offset), **Scytale** (42).
+* **Rail Fence** (41: ranks every rail count and offset, moving digits and signs too), **Scytale** (42).
 * **Routes & Irregular** (43): grid routes and spirals, redefence, K3-style double rotation, Myszkowski and AMSCO.
 * **Column-Order Solver** (44): every column order up to width 9 (optionally on a GPU from width 9), annealing above, in four layouts.
 * **Keyed & Double Columnar** (45): keyword dictionary, double columnar, decrypt with a known key.
 
 ### 3. Analysis and combined attacks
-* **Unknown Cipher Analyzer** (1): compares the ciphertext with English and random texts of the same length (index of coincidence, letter frequencies, adjacent pairs, n-gram fitness, periodicity), ranks the likely cipher types with the tools and settings to try, runs the instant attacks, and can then hill-climb a pathway or make a blind test. Texts of 2-6 symbols (Polybius digits, A/B, ADFGX) are read in groups as letters first.
+* **Unknown Cipher Analyzer** (1): compares the ciphertext with texts of the session language and random texts of the same length (index of coincidence, letter frequencies, adjacent pairs, n-gram fitness, periodicity), ranks the likely cipher types with the tools and settings to try, runs the instant attacks, and can then hill-climb a pathway or make a blind test. Texts of 2-6 symbols (Polybius digits, A/B, ADFGX) are read in groups as letters first; texts written with up to 26 other symbols are analysed with each symbol as a letter, more than 26 point to a homophonic key, and numbers that look like alphabet positions get their own pathway.
 * **Index of Coincidence** (2), **Frequency Analysis** (3), **Kasiski** (4), **Friedman** (5).
 * **Two-Layer Solver** (61): substitution, columnar transposition and Vigenère-family layers stacked two at a time (7 combinations), solved by one joint annealing search that reports how many independent runs agree.
 * **Crib Columnar Search** (62): plaintext letters known at known positions; tests every column order with a periodic key exhaustively (in C, or on a GPU from width 9) and lists the hypotheses on which enough known letters agree to rule out chance.
 * **Utilities:** Text Formatter (81), Keyword Alphabet (82), Matrix Generator (83).
 
-Scoring uses the AZdecrypt English n-gram models in `N-grams`: 5-grams by default; tools 13, 22, 25 and 44 let you choose sizes 2-6, and Crib Dragging (33) and the Word Pattern Attack's word scores (14) use 3-grams. By default the annealers maximise the mean n-gram log score × letter-entropy^0.5. Measurements and design notes are in [docs/CHANGES_REPORT.md](docs/CHANGES_REPORT.md) (its sections 1-8 use the menu numbers of their time).
+**Symbols, numbers and languages.** Tools 1-5 and 11-14 read ciphertexts written with digits, signs or numbers: digits that touch letters are read one per character, numbers written apart as one symbol each (the tool shows the reading and lets you change it). Rail Fence (41) moves every character, Modular Add / Subtract (74) and XOR (75) accept numbers separated by `.` `,` `;` `/` or dashes, and the Text Formatter (81) can keep letters and digits, fold accents, count the distinct symbols, turn numbers into letters with an offset and back, and reverse each word. Key `L` in the menu sets the session language (English and 17 others with 5-gram models); every tool's default model and the analyzer's same-length references follow it.
+
+Scoring uses the AZdecrypt n-gram models in `N-grams`: English 5-grams by default; tools 13, 22, 25 and 44 let you choose any model (English sizes 2-6 or another language), and Crib Dragging (33) and the Word Pattern Attack's word scores (14) use English 3-grams. By default the annealers maximise the mean n-gram log score × letter-entropy^0.5 (1.5 for homophonic keys). Measurements and design notes are in [docs/CHANGES_REPORT.md](docs/CHANGES_REPORT.md) (its sections 1-8 use the menu numbers of their time).
 
 ## Limitations
 
-* **Letters A-Z:** most tools drop digits, punctuation and other symbols; Vigenère, Beaufort and Gronsfeld (22, 23, 25) take any alphabet of 1-256 symbols, and Playfair's dictionary and decrypt modes a 6x6 grid.
+* **Symbols:** tools 1-5, 11-14, 41 and 74-75 read digits, signs and numbers; the other tools read the letters A-Z (22, 23 and 25 take any alphabet of 1-256 symbols, Playfair's dictionary and decrypt modes a 6x6 grid). Numbers written without separators (`24716727`) cannot be split automatically.
+* **Languages:** only English has n-gram sizes 2-6 and a word list (dictionary attacks, tool 14); the other languages have 5-grams. Some first-guess statistics stay English (Hill's row stage, the Gromark primer screen, frequency seeding). Short texts in telegram style or mixing languages can score a wrong key above the right one.
 * **Two-Layer Solver:** texts under about 200 letters and wide transpositions are much harder (planted 400-600-letter tests with the former Python engine, 1,500,000 steps per run: width 12 solved in 2 of 5 runs, width 16 in 1 of 5); it warns below 150 letters.
 * **Trifid** is solvable but not reliably: 12 of 96 runs solved planted 300-letter texts (period 7), so the menu runs 16 per period by default. Its 27th symbol is `+`.
 * **Gromark:** only 3 of 8 planted 100-letter texts were solved, and tool 71's 78-letter test text is not.
@@ -64,9 +69,9 @@ Scoring uses the AZdecrypt English n-gram models in `N-grams`: 5-grams by defaul
 
 ## Usage
 
-* **Menu:** arrow keys (or W/S) to move, Left/Right to switch column, PgUp/PgDn to jump between blocks, a tool's number to jump to it, Enter to open it. `C` sets the session ciphertext, `N` goes to the next tool the analyzer recommended, `P` opens the compute settings, `H` help, `A` about, `Q` quit. Ctrl+C inside a tool returns to the menu.
+* **Menu:** arrow keys (or W/S) to move, Left/Right to switch column, PgUp/PgDn to jump between blocks, a tool's number to jump to it, Enter to open it. `C` sets the session ciphertext, `N` goes to the next tool the analyzer recommended, `L` sets the language, `P` opens the compute settings, `H` help, `A` about, `Q` quit. Ctrl+C inside a tool returns to the menu.
 * **Session ciphertext:** set it once with `C` (paste several lines or give a `.txt` path); every tool's ciphertext prompt then accepts Enter for it. The analyzer sets it automatically.
-* **Compute settings** (92, key `P`): the number of worker processes (Light, Balanced or Heavy preset, or any number) and their priority (below normal by default), saved per machine in `cct_settings.json`. Each worker holds its own n-gram table (about 12 MB for 5-grams, 300 MB for 6-grams).
+* **Compute settings** (92, key `P`): the number of worker processes (Light, Balanced or Heavy preset, or any number) and their priority (below normal by default), saved per machine in `cct_settings.json` with the language. Each worker holds its own n-gram table (about 12 MB for 5-grams, 300 MB for 6-grams).
 * **GPU (OpenCL, comes with the graphics driver; optional):** `python scripts/native_tools.py gpu` lists and tunes GPUs; enable one from menu 91 (for that session) or with `CCT_GPU=1` (`CCT_GPU_DEVICE=<text>` picks one by name). Results are identical to the CPU.
 * Set `NO_COLOR` to turn colours off. The 5-gram model is cached in `N-grams/.cache/` after its first load.
 

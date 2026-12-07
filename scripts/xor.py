@@ -1,30 +1,25 @@
 import os
-import datetime
-import re
 from utils import utils
 import attack_support
-from ngram_scoring import load_ngram_scores
+from ngram_scoring import current_language, default_ngram_path, load_ngram_scores
 from native import periodic_engine
 
-KEEP_OUTSIDE_WINDOW = 25
-
 # ANSI color codes for terminal output
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
+from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
 
 # Hardcoded path for words_alpha.txt
 WORDLIST_PATH = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
 
 def parse_input(input_text, input_format='string'):
-    """Parse input based on the specified format."""
+    """Parse input based on the specified format: string = the code point of
+    every character; decimal and hex = utils.parse_numbers (decimal numbers
+    may be separated by spaces or . , ; / - and dashes)."""
     if input_format == 'string':
         return [ord(c) for c in input_text]
     elif input_format == 'decimal':
-        return [int(x) for x in input_text.split() if x.strip()]
+        return utils.parse_numbers(input_text)
     elif input_format == 'hex':
-        # Remove any non-hex characters and spaces
-        clean_hex = re.sub(r'[^0-9A-Fa-f]', ' ', input_text)
-        # Split by spaces and convert each hex value
-        return [int(x, 16) for x in clean_hex.split() if x.strip()]
+        return utils.parse_numbers(input_text, 16)
     return []
 
 def xor_values(message_values, key):
@@ -66,15 +61,14 @@ def print_colored_output(input_data, input_format, key, xor_result, ascii_result
     if ioc_ascii is not None and ascii_result:
         print(f"{BLUE}ASCII IoC:{RESET} {ioc_ascii:.6f}")
 
-CHUNK_WORDS = 20_000               # words per C call (one thread each)
-
 
 def brute_force_with_ioc(ciphertext, min_ioc=0.065, max_ioc=0.07, perform_freq_analysis=False, freq_threshold=45.0):
     """Try each word in the wordlist as a key, filter by IoC for ASCII results.
 
-    The XOR, the printable-ASCII filter, the IoC and the n-gram cost of every
-    word run in C (cct_xor_dict); kept are the IoC-window hits and the
-    KEEP_OUTSIDE_WINDOW most English-like non-blank results outside it."""
+    The XOR, the printable-ASCII filter, the IoC and the n-gram cost (the
+    session language's model) of every word run in C (cct_xor_dict);
+    utils.word_list_attack keeps the IoC-window hits and the
+    utils.KEEP_OUTSIDE_WINDOW lowest-cost non-blank results outside it."""
     if not os.path.exists(WORDLIST_PATH):
         print(f"{RED}Error: '{WORDLIST_PATH}' not found in the current directory.{RESET}")
         return []
@@ -84,60 +78,21 @@ def brute_force_with_ioc(ciphertext, min_ioc=0.065, max_ioc=0.07, perform_freq_a
         print(f"{RED}Error reading wordlist: {e}{RESET}")
         return []
 
-    model = load_ngram_scores()
-    total_words = len(words)
+    model = load_ngram_scores(default_ngram_path())
     # Values outside 0-127 can never XOR (with an ASCII key) to printable text.
     message = bytes(value if 0 <= value < 128 else 255 for value in ciphertext)
 
-    print(f"\n{YELLOW}Starting brute force with {total_words} words (C engine)...{RESET}")
-    print(f"\n-{GREY}IoC filter range: {min_ioc} to {max_ioc} (plus the {KEEP_OUTSIDE_WINDOW} most English-like "
-          f"results outside it; ranked by n-gram cost){RESET}")
+    print(f"\n{YELLOW}Starting brute force with {len(words)} words (C engine)...{RESET}")
+    print(f"\n-{GREY}IoC filter range: {min_ioc} to {max_ioc} (plus the {utils.KEEP_OUTSIDE_WINDOW} most "
+          f"{current_language().capitalize()}-like results outside it; ranked by n-gram cost){RESET}")
     if perform_freq_analysis:
         print(f"-{GREY}Frequency analysis will be performed (threshold: {freq_threshold}){RESET}")
     print(f"{YELLOW}Testing uppercase versions of each word...{RESET}")
 
-    chunks = [(first, min(CHUNK_WORDS, total_words - first)) for first in range(0, total_words, CHUNK_WORDS)]
-    parts = attack_support.parallel_chunks(
-        lambda chunk: periodic_engine.xor_dict(message, keys, chunk[0], chunk[1], model, min_ioc, max_ioc,
-                                               KEEP_OUTSIDE_WINDOW),
-        chunks, lambda done, total: print(f"{GREY}Progress: {RED}{done}{RESET}/{YELLOW}{total}{RESET} parts "
-                                          f"checked...{RESET}", end='\r'))
-    window, outside, checked = [], [], 0
-    for (first, count), part in zip(chunks, parts):
-        if part is not None:
-            window += part[0]
-            outside += part[1]
-            checked += count
-    window.sort()
-    # The most English-like outside the window over all chunks (later word wins a tie, as before).
-    outside = sorted(outside, key=lambda row: (row[1], -row[0]))[:KEEP_OUTSIDE_WINDOW]
-    outside.sort(key=lambda row: (row[1], row[0]))
-
-    print(f"{GREY}Completed! {checked} words checked.{RESET}                ")
-    results, costs = [], {}
-    for index, cost, ioc_ascii in window:
-        test_word = words[index]
-        costs[test_word] = cost
-        ascii_result = get_ascii_result(xor_values(ciphertext, test_word))
-        if perform_freq_analysis:
-            freq_analysis, likeness_score = utils.analyze_frequency(ascii_result)
-            if likeness_score <= freq_threshold:
-                results.append((test_word, "ASCII", ascii_result, ioc_ascii, freq_analysis, likeness_score))
-        else:
-            results.append((test_word, "ASCII", ascii_result, ioc_ascii, "", float('inf')))
-    for index, cost, ioc_ascii in outside:
-        test_word = words[index]
-        costs[test_word] = cost
-        ascii_result = get_ascii_result(xor_values(ciphertext, test_word))
-        results.append((test_word, "ASCII", ascii_result, ioc_ascii, "", float('inf')))
-
-    # Frequency-analysis score first if requested, then n-gram cost (lower = more English).
-    if perform_freq_analysis:
-        results.sort(key=lambda x: (x[5], costs.get(x[0], 255)))
-    else:
-        results.sort(key=lambda x: costs.get(x[0], 255))
-
-    return results
+    return utils.word_list_attack(
+        words, lambda first, count: periodic_engine.xor_dict(message, keys, first, count, model, min_ioc, max_ioc,
+                                                             utils.KEEP_OUTSIDE_WINDOW),
+        lambda word: get_ascii_result(xor_values(ciphertext, word)), "ASCII", perform_freq_analysis, freq_threshold)
 
 def run():
     banner("XOR Cipher", "String XOR decryption with IoC brute force")
@@ -153,7 +108,7 @@ def run():
             input_data = input(f"{GREY}Enter the text: {RESET}")
         elif input_format == '2':
             input_format = 'decimal'
-            input_data = input(f"{GREY}Enter the decimal values (space-separated): {RESET}")
+            input_data = input(f"{GREY}Enter the decimal values (separated by spaces or . , ; / -): {RESET}")
         elif input_format == '3':
             input_format = 'hex'
             input_data = input(f"{GREY}Enter the hex values (space-separated): {RESET}")
@@ -238,7 +193,7 @@ def run():
             ciphertext_input = input(f"{GREY}Enter the ciphertext to crack: {RESET}")
         elif input_format == '2':
             input_format = 'decimal'
-            ciphertext_input = input(f"{GREY}Enter the decimal values (space-separated): {RESET}")
+            ciphertext_input = input(f"{GREY}Enter the decimal values (separated by spaces or . , ; / -): {RESET}")
         elif input_format == '3':
             input_format = 'hex'
             ciphertext_input = input(f"{GREY}Enter the hex values (space-separated): {RESET}")
@@ -304,7 +259,7 @@ def run():
                     filename = input(f"{GREY}Enter filename (default: xor_results.txt): {RESET}")
                     if not filename.strip():
                         filename = "xor_results.txt"
-                    utils.save_to_file_xor(results, filename)
+                    utils.save_to_file(results, filename, "XOR Decryption Results")
             else:
                 print(f"\n{RED}No matches found within the specified criteria.{RESET}")
         except Exception as e:

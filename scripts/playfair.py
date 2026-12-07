@@ -14,14 +14,22 @@ import time
 from functools import lru_cache
 from typing import Dict, List, Tuple
 
-from ngram_scoring import DEFAULT_NGRAM_PATH, load_ngram_scores
+from ngram_scoring import current_language, default_ngram_path, load_ngram_scores
 from theme import RED, GREEN, YELLOW, GREY, RESET, banner
 
 # Default Playfair alphabet
 DEFAULT_ALPHABET = "ABCDEFGHIKLMNOPQRSTUVWXYZ"
 dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
-ngram_path = DEFAULT_NGRAM_PATH
 CHUNK_WORDS = 10_000
+
+
+def __getattr__(name):
+    """``contains_all_phrases``: the shared crib check (attack_support), imported
+    when first read (the tests read it here; this module does not use it)."""
+    if name == "contains_all_phrases":
+        from attack_support import contains_all_phrases
+        return contains_all_phrases
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # --- CORE PLAYFAIR FUNCTIONS (one-shot) ---
@@ -119,12 +127,6 @@ def load_dictionary(file_path: str, alphabet: str, min_length: int = 3, max_leng
         return []
 
 
-def contains_all_phrases(text: str, phrases: List[str]) -> bool:
-    if not phrases: return False  # No crib given: nothing can "match".
-    if not any(char.isalnum() for phrase in phrases for char in phrase): return False
-    return all(phrase.upper().replace(" ", "") in text.upper() for phrase in phrases)
-
-
 def highlight_match(text: str, phrases: List[str]) -> str:
     display_text = text
     for phrase in phrases:
@@ -209,7 +211,7 @@ def keyword_attack(ciphertext: str, words: List[str], alphabet: str = DEFAULT_AL
     a list of dicts {'key', 'plaintext', 'fitness', 'ioc', 'crib'}, best first,
     one per distinct plaintext."""
     from native import digraphic
-    model = ngram_model or load_ngram_scores(DEFAULT_NGRAM_PATH)
+    model = ngram_model or load_ngram_scores(default_ngram_path())
     dim = math.isqrt(len(alphabet))
     if dim * dim != len(alphabet) or dim not in (5, 6) or len(set(alphabet)) != len(alphabet):
         raise ValueError("the alphabet must have 25 or 36 distinct symbols")
@@ -293,7 +295,7 @@ def run_dictionary_attack(ciphertext: str, alphabet: str):
         print(f"\nFound {RED}{len(crib_results)}{RESET} UNIQUE plaintext(s) containing every crib")
         for rank, row in enumerate(crib_results[:10], start=1):
             show(rank, row)
-    print(f"\n{YELLOW}BEST BY FITNESS{RESET} {GREY}(higher = more English){RESET}")
+    print(f"\n{YELLOW}BEST BY FITNESS{RESET} {GREY}(higher = more {current_language().capitalize()}){RESET}")
     for rank, row in enumerate(best[:10], start=1):
         show(rank, row)
     rows = deduplicate_results(crib_results + best)

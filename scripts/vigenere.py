@@ -1,89 +1,25 @@
-from typing import List, Dict, Tuple
-from functools import lru_cache
+from typing import Dict, Tuple
 import math
 import os
 import time
-import re
 from pathlib import Path
-from utils.utils import get_input_ciphertexts
+from utils.utils import calculate_ioc, get_input_ciphertexts
 import attack_support
 from annealing import Schedule
 from periodic_solver import CANNOT_START, solve_periodic
 from ngram_scoring import (
-    DEFAULT_NGRAM_PATH,
-    NGRAM_DIRECTORY,
-    _NGRAM_FILES,
     add_spaces,
-    available_spacing_models,
-    load_spacing_model,
+    default_ngram_path,
     load_ngram_scores,
-    resolve_ngram_path,
-    score_text,
+    load_spacing_model,
+    select_ngram_path,
+    select_spacing_model_path,
 )
+from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, RESET, banner
 
-# --- KASISKI IMPORT ---
-try:
-    from scripts.kasiski import analyze_kasiski
-except ImportError:
-    try:
-        from kasiski import analyze_kasiski
-    except ImportError:
-        analyze_kasiski = None
+dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+RESULTS_TITLE = "Vigenere Cipher Brute-Force Results"
 
-# --- DUMMY UTILS CLASS ---
-class DummyUtils:
-    def calculate_ioc(self, text: str) -> float:
-        text = text.upper()
-        text = ''.join(filter(str.isalpha, text))
-        n = len(text)
-        if n < 2: return 0.0
-        freqs = {}
-        for char in text:
-            freqs[char] = freqs.get(char, 0) + 1
-        numerator = sum(count * (count - 1) for count in freqs.values())
-        denominator = n * (n - 1)
-        return numerator / denominator if denominator > 0 else 0.0
-
-    def save_results_to_file(self, results: List[Dict], filename: str, include_phrases: bool = True):
-        try:
-            with open(filename, 'w', encoding='utf-8') as f:
-                f.write("Vigenere Cipher Brute-Force Results\n")
-                f.write("=====================================\n\n")
-                for result in results:
-                    f.write(f"Key: {result['key']}\n")
-                    if 'key_length' in result:
-                        f.write(f"Key Length: {result['key_length']}\n")
-                    if 'alphabet_used' in result:
-                        f.write(f"Alphabet: {result['alphabet_used']}\n")
-                    if 'ioc' in result:
-                        f.write(f"IoC Score: {result.get('ioc', 0):.4f}\n")
-                    if 'bigram_score' in result:
-                        f.write(f"Fitness Score: {result.get('bigram_score', 0):.2f}\n")
-                    if include_phrases and result.get('is_phrase_match'):
-                        f.write(f"Matched Phrases: {', '.join(result.get('matched_phrases', []))}\n")
-                    f.write(f"Plaintext: {result['plaintext']}\n")
-                    f.write("-" * 20 + "\n")
-            print(f"{GREEN}Results successfully saved to {filename}{RESET}")
-        except IOError as e:
-            print(f"{RED}Error saving file: {e}{RESET}")
-
-utils = DummyUtils()
-
-# --- COLOR CODES AND PATHS ---
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
-
-data_dir = os.path.join(os.path.dirname(__file__), "data")
-dictionary_path = os.path.join(data_dir, "words_alpha.txt")
-ngram_path = DEFAULT_NGRAM_PATH
-
-# --- SCORING & MODEL SELECTION FUNCTIONS ---
-
-@lru_cache(maxsize=None)
-def load_bigram_frequencies(file_path: str) -> Dict[str, float]:
-    return load_ngram_scores(file_path)
-
-def calculate_bigram_score(text: str, expected_freqs: Dict[str, float]) -> float:
-    return score_text(text, expected_freqs)
 
 def parse_key_length_input(user_input: str, default: int = 5) -> Tuple[int, int]:
     """Parses single integer '5' or range '3-10'."""
@@ -102,89 +38,8 @@ def parse_key_length_input(user_input: str, default: int = 5) -> Tuple[int, int]
         return max(1, val), max(1, val)
     return default, default
 
-def select_ngram_path() -> Path:
-    """Prompts user to select N-gram size or custom path."""
-    print(f"\n{GREY}Select N-gram Model:{RESET}")
-    sizes = sorted(_NGRAM_FILES.keys())
-    for sz in sizes:
-        default_tag = " (DEFAULT)" if sz == 5 else ""
-        filename = _NGRAM_FILES[sz]
-        print(f"  [{sz}] {sz}-gram -> {filename}{default_tag}")
-
-    other_files = []
-    if NGRAM_DIRECTORY.exists():
-        other_files = [
-            f for f in NGRAM_DIRECTORY.iterdir()
-            if f.is_file() and f.name not in _NGRAM_FILES.values()
-        ]
-
-    if other_files:
-        print("\nAdditional N-gram files found:")
-        for idx, fpath in enumerate(other_files, start=7):
-            print(f"  [{idx}] {fpath.name}")
-
-    choice = input(f"\nEnter size (2-6), file number, or custom path (default: {YELLOW}5{RESET}): ").strip()
-
-    if not choice:
-        return DEFAULT_NGRAM_PATH
-
-    if choice.isdigit():
-        val = int(choice)
-        if val in _NGRAM_FILES:
-            return resolve_ngram_path(val)
-        if 7 <= val < 7 + len(other_files):
-            return other_files[val - 7]
-
-    custom_path = Path(choice)
-    if custom_path.exists():
-        return custom_path
-
-    rel_path = NGRAM_DIRECTORY / choice
-    if rel_path.exists():
-        return rel_path
-
-    print(f"{YELLOW}File/size '{choice}' not found. Falling back to default (5-gram).{RESET}")
-    return DEFAULT_NGRAM_PATH
-
-
-def select_spacing_model_path(ngram_path_input: Path) -> Path:
-    models = available_spacing_models()
-    if not models:
-        raise FileNotFoundError(f"No spacing n-gram models found under {NGRAM_DIRECTORY / 'Spaces'}")
-
-    normalized_ngram_name = re.sub(r"[^a-z0-9]", "", ngram_path_input.name.casefold())
-    default_index = next(
-        (
-            index for index, model_path in enumerate(models)
-            if re.sub(r"[^a-z0-9]", "", model_path.parent.name.casefold()) in normalized_ngram_name
-        ),
-        0,
-    )
-
-    print(f"\n{GREY}Select spacing language:{RESET}")
-    for index, model_path in enumerate(models):
-        default_tag = " (DEFAULT)" if index == default_index else ""
-        print(f"  [{index + 1}] {model_path.parent.name}{default_tag}")
-
-    while True:
-        choice = input(f"Language number (default {default_index + 1}): ").strip()
-        if not choice:
-            return models[default_index]
-        if choice.isdigit() and 1 <= int(choice) <= len(models):
-            return models[int(choice) - 1]
-        print(f"{YELLOW}Choose a number from 1 to {len(models)}.{RESET}")
-
-
-# --- VIGENERE CORE FUNCTIONS ---
-
-@lru_cache(maxsize=None)
-def get_alphabet(alphabet_str: str):
-    alphabet = alphabet_str.upper()
-    alphabet_dict = {char: i for i, char in enumerate(alphabet)}
-    return alphabet, alphabet_dict
-
 def decrypt_vigenere(ciphertext: str, key: str, alphabet_str: str) -> str:
-    alphabet, alphabet_dict = get_alphabet(alphabet_str)
+    alphabet, alphabet_dict = attack_support.get_alphabet(alphabet_str)
     alphabet_length = len(alphabet)
     key_shifts = [alphabet_dict.get(k, 0) for k in key.upper() if k in alphabet_dict]
     if not key_shifts: return ciphertext
@@ -211,69 +66,11 @@ def vigenere_rule(c: int, k: int, m: int) -> int:
 # The dictionary attack runs decrypt_vigenere's rule in C (attack_support).
 attack_support.register_kernel(decrypt_vigenere, vigenere_rule)
 
-load_dictionary = attack_support.load_dictionary
-contains_all_phrases = attack_support.contains_all_phrases
 
-def highlight_phrases(text: str, phrases: List[str]) -> str:
-    highlighted_text = text.lower()
-    if not phrases: return highlighted_text
-    for phrase in phrases:
-        phrase_lower = phrase.lower().replace(" ", "")
-        highlighted_text = highlighted_text.replace(phrase_lower, f"{RED}{phrase_lower}{RESET}")
-    return highlighted_text
-
-# --- ATTACK FUNCTIONS ---
-
-def run_dictionary_attack(ciphertext: str, alphabet_str: str, expected_freqs: Dict, config: Dict):
-    target_phrases = config.get('target_phrases', [])
-    specific_keys = config.get('specific_keys', [])
-    min_ioc = config.get('min_ioc', 0.065)
-    max_ioc = config.get('max_ioc', 0.070)
-    allowed_lengths = config.get('allowed_lengths', None)
-    
-    all_results = []
-    
-    if config.get('use_kasiski') and analyze_kasiski:
-        print(f"\n{CYAN}Running Kasiski Analysis to determine key length...{RESET}")
-        likely_lengths = analyze_kasiski(ciphertext)
-        if likely_lengths:
-            allowed_lengths = likely_lengths[:3]
-            print(f"{GREEN}Filtering dictionary to words of length: {allowed_lengths}{RESET}")
-        else:
-            print(f"{YELLOW}Kasiski did not find reliable lengths. Testing all dictionary words.{RESET}")
-    
-    if specific_keys:
-        print(f"\n{YELLOW}Checking specific keys...{RESET}")
-        for key in specific_keys:
-            # Keys the user typed explicitly are always reported.
-            result = attack_support.make_result(key, decrypt_vigenere(ciphertext, key, alphabet_str), expected_freqs, target_phrases)
-            all_results.append(result)
-            if result['is_phrase_match']: print(f"Phrase match found with specific key: {RED}{key}{RESET}")
-
-    print(f"{YELLOW}Loading dictionary for alphabet {alphabet_str[:10]}...{RESET}")
-    dictionary = load_dictionary(dictionary_path, alphabet_str, allowed_lengths=allowed_lengths)
-
-    if dictionary:
-        all_results.extend(attack_support.run_batches(
-            decrypt_vigenere, dictionary, ciphertext, alphabet_str, target_phrases, expected_freqs, min_ioc, max_ioc
-        ))
-
-    filtered_results = attack_support.sort_results(all_results)
-
-    if filtered_results:
-        print(f"\n{YELLOW}--- TOP 5 MATCHES ---{RESET}")
-        for i, result in enumerate(filtered_results[:5]):
-            range_marker = GREEN + " (IoC Match)" + RESET if min_ioc <= result['ioc'] <= max_ioc else ""
-            phrase_marker = YELLOW + " (Phrase Match)" + RESET if result['is_phrase_match'] else ""
-            highlighted = highlight_phrases(result['plaintext'], result['matched_phrases'])
-            print(f"Rank #{i+1}: Key: {YELLOW}{result['key']}{RESET}{phrase_marker}")
-            print(f"Scores: IoC: {YELLOW}{result['ioc']:.4f}{RESET}{range_marker} | N-gram: {YELLOW}{result['bigram_score']:.2f}{RESET}")
-            print(f"Text: {highlighted[:100]}...")
-            print(f"{GREY}-{'':-^30}{RESET}")
-    else:
-        print(f"{RED}NO SOLUTIONS FOUND in specified IoC range.{RESET}")
-        
-    return filtered_results
+def run_dictionary_attack(ciphertext: str, alphabet_str: str, expected_freqs, config: Dict):
+    """Every word of the word list as the key (attack_support.dictionary_attack)."""
+    return attack_support.dictionary_attack(decrypt_vigenere, dictionary_path, ciphertext, alphabet_str,
+                                            expected_freqs, config)
 
 
 def schedule_from_levels(starting_temp: float, cooling_rate: float, steps_per_temp: int) -> Schedule:
@@ -291,9 +88,11 @@ def schedule_from_levels(starting_temp: float, cooling_rate: float, steps_per_te
     return Schedule(steps_per_temp * levels, starting_temp, 0.1)
 
 
-def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_freqs_default: Dict, config: Dict):
+def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_freqs_default, config: Dict):
     """Anneal the key with the shared C engine (periodic_solver.solve_periodic),
-    one pass per run and key length."""
+    one pass per run and key length. config['ngram_path'] is a model path or a
+    loaded model; without it the session language's default model is used
+    (``expected_freqs_default`` is not used)."""
     min_kl = config.get('min_key_length', 5)
     max_kl = config.get('max_key_length', 5)
     starting_temp = config.get('starting_temp', 20.0)
@@ -301,7 +100,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
     steps_per_temp = config.get('steps_per_temp', 1000)
     runs = config.get('runs', 3)
     ent_weight = config.get('ent_weight', 0.5)
-    selected_ngram_path = config.get('ngram_path', ngram_path)
+    selected_ngram_path = config.get('ngram_path') or default_ngram_path()
     enable_spacing = config.get('enable_spacing', False)
     spacing_model = config.get('spacing_model', None)
 
@@ -319,7 +118,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
         return []
     print(f"{GREY}Key Range: {min_kl}-{max_kl} | Starting Temp: {starting_temp} | Cooling Rate: {cooling_rate} | Steps/Temp: {steps_per_temp} | Passes/Len: {runs} | Ent Weight: {ent_weight}{RESET}")
     print(f"{GREY}= {schedule.iterations:,} moves per pass, cooling {starting_temp} -> 0.1 (C engine){RESET}\n")
-    alphabet, _ = get_alphabet(alphabet_str)
+    alphabet, _ = attack_support.get_alphabet(alphabet_str)
 
     def report(step, temperature, best, best_key):
         key = "".join(alphabet[k] for k in best_key)
@@ -356,7 +155,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
                 overall_best_text = text
                 overall_best_kl = kl
 
-    final_ioc = utils.calculate_ioc(overall_best_text)
+    final_ioc = calculate_ioc(overall_best_text)
 
     print(f"\n{YELLOW}================ FINAL BEST RESULT ================{RESET}")
     print(f"Key:           {YELLOW}{overall_best_key}{RESET} (Length: {overall_best_kl})")
@@ -376,7 +175,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
             'key_length': res['key_length'],
             'plaintext': res['text'],
             'bigram_score': res['score'],
-            'ioc': utils.calculate_ioc(res['text']),
+            'ioc': calculate_ioc(res['text']),
             'alphabet_used': alphabet_str
         }
         for res in all_pass_results
@@ -412,9 +211,8 @@ def run():
     else:
         alphabet_strs = ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 
-    expected_freqs = load_bigram_frequencies(ngram_path)
-    if not expected_freqs:
-        print(f"{RED}Warning: Bigram file not found.{RESET}")
+    # The dictionary attack scores with the session language's default model.
+    expected_freqs = load_ngram_scores(default_ngram_path())
 
     # 2. Main Persistent Loop
     while True:
@@ -554,7 +352,7 @@ def run():
                         filename = f"vigenere_results_{i+1}.txt"
                     if not filename.endswith('.txt'):
                         filename += '.txt'
-                    utils.save_results_to_file(all_results_for_input, filename)
+                    attack_support.save_results(all_results_for_input, filename, RESULTS_TITLE, "Fitness Score")
                 
         print(f"\n{GREY}Batch processing complete.{RESET}")
 

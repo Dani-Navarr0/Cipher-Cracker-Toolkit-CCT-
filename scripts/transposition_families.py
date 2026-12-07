@@ -11,12 +11,12 @@ Families: grid routes (rows, columns, snakes, diagonals, spirals; any width;
 optionally starting part-way into the first row), rail fence, redefence,
 K3-style double rotation, Myszkowski and AMSCO.
 
-The *_order functions build ONE reading order (one-shot: planting test
-ciphertexts, describing a result). The *_sources enumerators return a
-native.screens.Sources: the C engine (screens_transposition.c) generates and
-scores every permutation; iterating it yields the (info, src) pairs, generated
-in C, in the order documented here. tests/test_c_screens.py checks the C
-generators against these order functions.
+The *_order functions build ONE reading order in Python (one-shot reference
+helpers: the tests plant ciphertexts with them). The *_sources enumerators
+return a native.screens.Sources: the C engine (screens_transposition.c)
+generates and scores every permutation; iterating it yields the (info, src)
+pairs, generated in C, in the order documented here. tests/test_c_screens.py
+checks the C generators against these order functions.
 """
 from itertools import permutations, product
 
@@ -86,12 +86,6 @@ def route_sources(length, widths=range(2, 49)):
     return sources
 
 
-def rail_fence_order(length, rails):
-    cycle = 2 * (rails - 1)
-    rail_of = [min(i % cycle, cycle - i % cycle) for i in range(length)]
-    return [i for rail in range(rails) for i in range(length) if rail_of[i] == rail]
-
-
 def rail_fence_sources(length, rails_range=range(2, 49)):
     sources = Sources(length)
     for rails in rails_range:
@@ -123,17 +117,11 @@ def double_rotation_sources(length, widths=range(2, 25)):
     return sources
 
 
-# ------------------------------------------------------------------ sculpture geometry (hypothesis 2)
+# ------------------------------------------------------------------ offset grids
 #
-# On the sculpture K4 does not start a fresh grid: its first four letters, OBKR,
-# end the row that holds the end of K3, then three rows of 31 letters follow
-# (kryptos/k4.py). If that row is 31 wide too, K4 starts 27 cells into a 4 x 31
-# grid (27 + 97 = 124 = 4 x 31). The row width there is not confirmed, so the
-# offset grids cover every width 2-48 and every starting offset 1..width-1; the
-# sculpture case is width 31, offset 27. Offset 0 is the ordinary route family.
-
-SCULPTURE_WIDTH, SCULPTURE_OFFSET = 31, 27
-
+# A text that continues a previous one in the same grid does not start a fresh
+# row: it starts ``offset`` cells into the first row. The offset grids cover
+# every starting offset 1..width-1 (offset 0 is the ordinary route family).
 
 def offset_grid_sources(length, widths=range(2, 49), offsets=None):
     """Routes through a grid in which the text starts ``offset`` cells into the

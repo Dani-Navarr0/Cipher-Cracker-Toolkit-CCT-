@@ -22,10 +22,11 @@ TEST_KEYWORD, TEST_PRIMER = "GRONSFELD", "32941"
 
 
 def create_keyed_alphabet(keyword: str, alphabet: str = ALPHABET) -> str:
-    """Keyword-columnar mixed alphabet: keyword (repeats dropped) + the rest of
-    the alphabet written in rows under the keyword, read off by columns in the
-    alphabetical order of the keyword letters."""
-    keyword = ''.join(dict.fromkeys(keyword.upper()))
+    """Keyword-columnar mixed alphabet: keyword (repeats and characters outside
+    ``alphabet`` dropped, so the result is a permutation of ``alphabet``) + the
+    rest of the alphabet written in rows under the keyword, read off by columns
+    in the alphabetical order of the keyword letters."""
+    keyword = ''.join(dict.fromkeys(char for char in keyword.upper() if char in alphabet))
     remaining = ''.join(c for c in alphabet if c not in keyword)
     base = keyword + remaining
     cols = len(keyword)
@@ -88,7 +89,7 @@ def run_direct_decryption():
     if len(primer) != 5 or not primer.isdigit():
         print(f"{RED}The primer must be exactly 5 digits (got '{primer}').{RESET}")
         return
-    alphabet = input("Enter alphabet (default: A-Z): ").upper() or ALPHABET
+    alphabet = ''.join(dict.fromkeys(input("Enter alphabet (default: A-Z): ").upper())) or ALPHABET
     mixed = create_keyed_alphabet(keyword, alphabet)
     running = generate_running_key(primer, len(ciphertext))
     print(f"Mixed alphabet: {YELLOW}{mixed}{RESET}")

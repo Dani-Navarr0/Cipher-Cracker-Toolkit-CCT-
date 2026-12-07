@@ -3,20 +3,12 @@ in C: native/digraphic_hill.c) and a known-plaintext attack."""
 import itertools
 import math
 import time
-from ngram_scoring import DEFAULT_NGRAM_PATH, load_ngram_scores
+from ngram_scoring import ENGLISH_FREQUENCIES, current_language, default_ngram_path, load_ngram_scores
 
 from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
+from utils.utils import calculate_ioc
 
-
-def calculate_ioc(text: str) -> float:
-    text = "".join(filter(str.isalpha, text.upper()))
-    n = len(text)
-    if n < 2:
-        return 0.0
-    counts = {}
-    for char in text:
-        counts[char] = counts.get(char, 0) + 1
-    return sum(count * (count - 1) for count in counts.values()) / (n * (n - 1))
+ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
 # --- HILL CIPHER CORE FUNCTIONS ---
@@ -110,18 +102,18 @@ def is_valid_key_matrix(matrix, modulus):
 # scored as full decryptions with n-grams. 3x3 needs 17,576 row scores instead
 # of 26^9 matrices.
 
-ENGLISH_PERCENT = [8.12, 1.49, 2.71, 4.32, 12.02, 2.30, 2.03, 5.92, 7.31, 0.10, 0.69, 3.98, 2.61,
-                   6.95, 7.68, 1.82, 0.11, 6.02, 6.28, 9.10, 2.88, 1.11, 2.09, 0.17, 2.11, 0.07]
+ENGLISH_PERCENT = ENGLISH_FREQUENCIES       # stage 1 letter frequencies (the name the tests use)
 
 
 def row_attack(ciphertext, matrix_size=2, keep_rows=40, top=20, report=None):
     """Ciphertext-only attack on a Hill cipher over A-Z (C engine; matrix_size
-    1-4). Stage 1 scores every row by chi-squared and keeps ``keep_rows``;
-    stage 2 ranks every invertible ordered choice of kept rows by fitness.
+    1-4). Stage 1 scores every row by chi-squared against English letter
+    frequencies and keeps ``keep_rows``; stage 2 ranks every invertible ordered
+    choice of kept rows by fitness (the session language's n-gram model).
     ``report(rows scored)`` is called after stage 1. Returns up to ``top``
     results, best first: dicts with key matrix, inverse, plaintext, fitness."""
     from native import digraphic
-    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    alphabet = ALPHABET
     if not 1 <= matrix_size <= 4:
         raise ValueError("row_attack handles 1x1 to 4x4 keys")
     if not matrix_size <= keep_rows <= 256:
@@ -132,7 +124,7 @@ def row_attack(ciphertext, matrix_size=2, keep_rows=40, top=20, report=None):
         report(scored)
     rows = [row for _, row in best_rows]
     out = []
-    for score, combo in digraphic.hill_combine(cipher, matrix_size, rows, load_ngram_scores(DEFAULT_NGRAM_PATH), top):
+    for score, combo in digraphic.hill_combine(cipher, matrix_size, rows, load_ngram_scores(default_ngram_path()), top):
         inverse = [list(rows[i]) for i in combo]
         key = modular_inverse(inverse, 26)
         out.append({'fitness': score, 'key_matrix': key, 'inverse': inverse,
@@ -141,7 +133,7 @@ def row_attack(ciphertext, matrix_size=2, keep_rows=40, top=20, report=None):
     return out
 
 
-def encrypt_hill(plaintext, key_matrix, alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+def encrypt_hill(plaintext, key_matrix, alphabet=ALPHABET):
     """c_block = K * p_block (column vectors); pads with alphabet[0]."""
     indices = prepare_ciphertext(normalize_input(plaintext, alphabet), alphabet, len(key_matrix))
     return decrypt_with_inverse(indices, key_matrix, alphabet)
@@ -149,7 +141,7 @@ def encrypt_hill(plaintext, key_matrix, alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
 
 # --- KNOWN-PLAINTEXT ATTACK ------------------------------------------------
 
-def known_plaintext_candidates(ciphertext, crib, matrix_size, position=None, alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+def known_plaintext_candidates(ciphertext, crib, matrix_size, position=None, alphabet=ALPHABET):
     """Keys consistent with ``crib`` at ``position`` (0-indexed; None = try
     every position). A crib covering k whole blocks gives k equations; the key
     is solved from ``matrix_size`` blocks whose plaintext matrix is invertible
@@ -160,7 +152,7 @@ def known_plaintext_candidates(ciphertext, crib, matrix_size, position=None, alp
     cipher_text = normalize_input(ciphertext, alphabet)
     crib = normalize_input(crib, alphabet)
     n = matrix_size
-    fitness = Fitness(load_ngram_scores(DEFAULT_NGRAM_PATH), 0.5)
+    fitness = Fitness(load_ngram_scores(default_ngram_path()), 0.5)
     positions = [position] if position is not None else range(0, len(cipher_text) - len(crib) + 1)
     found = {}
     for start in positions:
@@ -195,7 +187,7 @@ def known_plaintext_candidates(ciphertext, crib, matrix_size, position=None, alp
     return sorted(found.values(), key=lambda r: (-r['blocks'], -r['fitness']))
 
 
-def crib_is_usable(crib, n, alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+def crib_is_usable(crib, n, alphabet=ALPHABET):
     """True if, in some alignment, n of the crib's whole blocks form an invertible matrix."""
     crib = normalize_input(crib, alphabet)
     for offset in range(n):
@@ -243,9 +235,8 @@ def normalize_input(text, alphabet):
 def decrypt_with_specific_key():
     print(f"\n{YELLOW}== Hill Cipher Direct Decryption =={RESET}")
     
-    default_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     alphabet_input = input(f"\nEnter custom alphabet (default: A-Z): {RESET}").upper()
-    alphabet = ''.join(dict.fromkeys(alphabet_input)) if alphabet_input else default_alphabet
+    alphabet = ''.join(dict.fromkeys(alphabet_input)) if alphabet_input else ALPHABET
     
     try:
         size_input = input(f"\nEnter matrix size (2 or 3, default is 2): {RESET}")
@@ -302,7 +293,7 @@ def decrypt_with_specific_key():
 
 def run():
     banner("Hill Cipher", "Matrix cipher: decrypt, ciphertext-only attack (2x2 and 3x3), known plaintext, encrypt")
-    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    alphabet = ALPHABET
     print()
     print(f"  {YELLOW}[1]{RESET} Ciphertext-only attack, 2x2 or 3x3 {GREY}(row by row, in C){RESET}")
     print(f"  {YELLOW}[2]{RESET} Known-plaintext attack {GREY}(a crib, position known or not){RESET}")
@@ -353,13 +344,13 @@ def run():
         results += found
         print(f"{GREY}  {size}x{size} done in {time.time() - started:.1f} s{RESET}")
     results.sort(key=lambda r: -r['fitness'])
-    print(f"\n{GREEN}--- Best keys ---{RESET} {GREY}(fitness: higher = more English){RESET}")
+    print(f"\n{GREEN}--- Best keys ---{RESET} {GREY}(fitness: higher = more {current_language().capitalize()}){RESET}")
     for i, result in enumerate(results[:8]):
         verdict = f" [{cp.judge(result['fitness'], refs)}]" if refs else ""
         print(f"{i + 1}. {result['size']}x{result['size']} key {YELLOW}{result['key_rep']}{RESET} "
               f"{result['key_matrix']}  fitness {result['fitness']:.1f}{verdict}")
         print(f"   {result['plaintext']}")
-    if results and refs and cp.judge(results[0]['fitness'], refs) != "reads as English":
+    if results and refs and not cp.judge(results[0]['fitness'], refs).startswith("reads"):
         print(f"{YELLOW}Not solved. Short texts give each key row few letters to judge; with known plaintext use "
               f"option 2.{RESET}")
 

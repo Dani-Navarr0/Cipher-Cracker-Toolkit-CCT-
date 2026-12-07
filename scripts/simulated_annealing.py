@@ -1,350 +1,255 @@
-"""Tool 13: simple substitution solved by simulated annealing on n-gram
-fitness. The search runs in C (native/layered_engine.c, one substitution layer)."""
-import math
+"""Tool 13: Substitution Solver.
+
+Simple substitution (one cipher symbol per plaintext letter) or homophonic
+substitution (several symbols may stand for one letter), solved by simulated
+annealing on n-gram fitness in any language the N-grams folder has a model
+for. The cipher symbols can be letters, digits, signs such as '+', or whole
+numbers (symbols.py reads them); several ciphertexts that share one key can
+be solved together. The search runs in C (native/substitution.c); the passes
+run in parallel processes and the tool reports how many agree."""
+import os
+import random
 import time
-import re
-from pathlib import Path
-from collections import Counter
-from typing import Tuple, List, Dict
 
-from annealing import Fitness, Schedule
-from layered import LayeredSolver, SubstitutionLayer
 from ngram_scoring import (
-    DEFAULT_NGRAM_PATH,
-    NGRAM_DIRECTORY,
-    _NGRAM_FILES,
     add_spaces,
-    available_spacing_models,
-    codes_to_text,
-    load_spacing_model,
+    default_ngram_path,
     load_ngram_scores,
-    resolve_ngram_path,
-    text_to_codes,
+    load_spacing_model,
+    select_ngram_path,
+    select_spacing_model_path,
 )
-
-# ANSI Colors
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
+import symbols as sy
+from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+DEFAULT_STEPS = 1_058_000     # the former default schedule: 20 -> 0.1, x0.995 every 1,000 steps
+DEFAULT_PASSES = 4
+# Entropy weight (fitness = mean n-gram score x entropy^weight). A simple key
+# cannot change the letter counts, so there the factor is a constant (0.5, as
+# before). A homophonic key can pile many symbols onto frequent letters, which
+# a stronger entropy term prevents. Measured (1,000,000 steps): planted English,
+# 60 symbols, 300 letters, 8 texts: 87.9% of letters right at 1.0, 98.9% at 1.5;
+# at 2.0 one 40-symbol text failed completely; 20-50 Le Figaro ads with one key
+# (29-30 symbols): 84-91% at 1.0, 94-95% at 1.5.
+SIMPLE_WEIGHT, HOMOPHONIC_WEIGHT = 0.5, 1.5
 
 
-def select_ngram_path() -> Path:
-    """Prompts user to select N-gram size or custom path."""
-    print(f"\n{GREY}Select N-gram Model:{RESET}")
-    sizes = sorted(_NGRAM_FILES.keys())
-    for sz in sizes:
-        default_tag = " (DEFAULT)" if sz == 5 else ""
-        filename = _NGRAM_FILES[sz]
-        print(f"  [{sz}] {sz}-gram -> {filename}{default_tag}")
+# ------------------------------------------------------------------ search
 
-    other_files = []
-    if NGRAM_DIRECTORY.exists():
-        other_files = [
-            f for f in NGRAM_DIRECTORY.iterdir()
-            if f.is_file() and f.name not in _NGRAM_FILES.values()
-        ]
-
-    if other_files:
-        print("\nAdditional N-gram files found:")
-        for idx, fpath in enumerate(other_files, start=7):
-            print(f"  [{idx}] {fpath.name}")
-
-    choice = input(f"\nEnter size (2-6), file number, or custom path (default: {YELLOW}5{RESET}): ").strip()
-
-    if not choice:
-        return DEFAULT_NGRAM_PATH
-
-    if choice.isdigit():
-        val = int(choice)
-        if val in _NGRAM_FILES:
-            return resolve_ngram_path(val)
-        if 7 <= val < 7 + len(other_files):
-            return other_files[val - 7]
-
-    custom_path = Path(choice)
-    if custom_path.exists():
-        return custom_path
-
-    rel_path = NGRAM_DIRECTORY / choice
-    if rel_path.exists():
-        return rel_path
-
-    print(f"{YELLOW}File/size '{choice}' not found. Falling back to default (5-gram).{RESET}")
-    return DEFAULT_NGRAM_PATH
+def prepare(texts, digits="auto", case_sensitive=False, letters_only=False, keep_accents=False, ignore=""):
+    """Tokens for one or several ciphertexts with one key (one alphabet), with
+    the reading options of symbols.READING_DEFAULTS. ``letters_only``: only the
+    letters A-Z, as the tool read text before symbols were supported."""
+    return sy.tokenize_many(texts, digits=digits, case_sensitive=case_sensitive, keep_accents=keep_accents,
+                            ignore=ignore, letters_only=letters_only)
 
 
-def select_spacing_model_path(ngram_path: Path) -> Path:
-    models = available_spacing_models()
-    if not models:
-        raise FileNotFoundError(f"No spacing n-gram models found under {NGRAM_DIRECTORY / 'Spaces'}")
-
-    normalized_ngram_name = re.sub(r"[^a-z0-9]", "", ngram_path.name.casefold())
-    default_index = next(
-        (
-            index for index, model_path in enumerate(models)
-            if re.sub(r"[^a-z0-9]", "", model_path.parent.name.casefold()) in normalized_ngram_name
-        ),
-        0,
-    )
-
-    print(f"\n{GREY}Select spacing language:{RESET}")
-    for index, model_path in enumerate(models):
-        default_tag = " (DEFAULT)" if index == default_index else ""
-        print(f"  [{index + 1}] {model_path.parent.name}{default_tag}")
-
-    while True:
-        choice = input(f"Language number (default {default_index + 1}): ").strip()
-        if not choice:
-            return models[default_index]
-        if choice.isdigit() and 1 <= int(choice) <= len(models):
-            return models[int(choice) - 1]
-        print(f"{YELLOW}Choose a number from 1 to {len(models)}.{RESET}")
+def solve(tokens, ngram_model, homophonic=False, steps=DEFAULT_STEPS, t_start=20.0, weight=None, seed=None,
+          report=None):
+    """One pass: annealing in C, then the hill-climb polish. ``tokens``: Tokens
+    sharing one alphabet (one per ciphertext). Returns (fitness, key) where
+    key[s] is the plaintext letter (0-25) of symbol s."""
+    from native import substitution as sub
+    codes = b"".join(t.codes for t in tokens)
+    ends, total = [], 0
+    for t in tokens:
+        total += len(t)
+        ends.append(total)
+    nsym = tokens[0].size
+    homophonic = homophonic or nsym > 26
+    if weight is None:
+        weight = HOMOPHONIC_WEIGHT if homophonic else SIMPLE_WEIGHT
+    cipher = sub.make_cipher(codes, nsym, ends, ngram_model, weight=weight, homophonic=homophonic)
+    rng = random.Random(seed)
+    if homophonic:
+        start = [rng.randrange(26) for _ in range(nsym)]
+    else:
+        start = rng.sample(range(26), 26)
+    fitness, key = sub.anneal(cipher, start, steps, t_start, 0.1, rng.getrandbits(64), report=report)
+    return fitness, key[:nsym]
 
 
-def parse_ciphertext(text: str):
-    if re.search(r'\d', text):
-        tokens = re.findall(r'\d+', text)
-        if len(tokens) == 1 and len(tokens[0]) > 2 and len(tokens[0]) % 2 == 0:
-            tokens = [tokens[0][i:i+2] for i in range(0, len(tokens[0]), 2)]
-            
-        if len("".join(tokens)) > len(text.replace(" ", "").replace(",", "")) * 0.5:
-            unique_tokens = list(dict.fromkeys(tokens))
-            if len(unique_tokens) > 26:
-                print(f"{YELLOW}Warning: More than 26 unique numeric symbols ({len(unique_tokens)}). Truncating to 26.{RESET}")
-                unique_tokens = unique_tokens[:26]
-            
-            mapping = {t: chr(ord('A') + i) for i, t in enumerate(unique_tokens)}
-            mapped_text = "".join(mapping.get(t, '') for t in tokens)
-            return mapped_text, mapping
-            
-    letters = "".join(c for c in text.upper() if "A" <= c <= "Z")
-    return letters, None
+def decrypt(tokens, key):
+    """Plaintext letters of each ciphertext (one string per Tokens)."""
+    return ["".join(ALPHABET[key[c]] for c in t.codes) for t in tokens]
 
 
-def calculate_ioc(text: str) -> float:
-    text = ''.join(filter(str.isalpha, text.upper()))
-    n = len(text)
-    if n < 2: return 0.0
-    freqs = Counter(text)
-    numerator = sum(count * (count - 1) for count in freqs.values())
-    denominator = n * (n - 1)
-    return numerator / denominator if denominator > 0 else 0.0
+def solve_job(job):
+    """Process-pool worker: one pass (no progress output)."""
+    tokens = prepare(job["texts"], **{key: job[key] for key in sy.READING_DEFAULTS})
+    model = load_ngram_scores(job["ngram_path"])
+    fitness, key = solve(tokens, model, job["homophonic"], job["steps"], job["t_start"], job["weight"], job["seed"])
+    return fitness, key
 
 
-def ioc_penalty_for(text_ioc: float, min_ioc: float, max_ioc: float) -> float:
-    if min_ioc <= text_ioc <= max_ioc:
-        return 0.0
-    if text_ioc < min_ioc:
-        return min_ioc - text_ioc
-    return text_ioc - max_ioc
+def run_simulated_annealing(ciphertext, ngram_model, steps=DEFAULT_STEPS, weight=SIMPLE_WEIGHT, t_start=20.0,
+                            seed=None):
+    """One pass on one A-Z ciphertext (kept for scripts and tests): returns
+    (key, fitness, plaintext) where key[p] is the cipher letter of plaintext
+    letter p ('?' for letters no cipher letter maps to)."""
+    tokens = prepare([ciphertext], letters_only=True)
+    fitness, key = solve(tokens, ngram_model, False, steps, t_start, weight, seed)
+    cipher_for = ["?"] * 26
+    for symbol, letter in zip(tokens[0].alphabet, key):
+        cipher_for[letter] = symbol
+    return "".join(cipher_for), fitness, decrypt(tokens, key)[0]
 
 
-def annealing_steps(starting_temp: float, cooling_rate: float, steps_per_temp: int) -> int:
-    """Steps of a schedule that cools from starting_temp by cooling_rate per
-    level of steps_per_temp steps until 0.1 (the tool's parameters)."""
-    if starting_temp <= 0.1 or not 0 < cooling_rate < 1:
-        return 0
-    return steps_per_temp * math.ceil(math.log(0.1 / starting_temp) / math.log(cooling_rate))
+# ------------------------------------------------------------------ output
+
+def key_rows(alphabet, key):
+    """(plaintext letter, its cipher symbols) for every letter that has one."""
+    symbols_of = {}
+    for symbol, letter in zip(alphabet, key):
+        symbols_of.setdefault(letter, []).append(symbol)
+    return [(ALPHABET[letter], symbols_of[letter]) for letter in sorted(symbols_of)]
 
 
-def run_simulated_annealing(
-    ciphertext: str,
-    ngram_model,
-    starting_temp: float,
-    cooling_rate: float,
-    steps_per_temp: int,
-    ent_weight: float,
-    scoring_mode: str,
-    min_ioc: float,
-    max_ioc: float
-) -> Tuple[str, float, float, str]:
-    """One annealing pass in C (layered engine, one substitution layer), then a
-    hill climb over every letter swap. The schedule cools geometrically from
-    starting_temp to 0.1 over the steps that starting_temp, cooling_rate and
-    steps_per_temp give. Returns (key, score, IoC, plaintext); key[p] is the
-    cipher letter of plaintext letter p.
-
-    A substitution key only relabels letters, so the IoC and the letter entropy
-    of every candidate plaintext equal the ciphertext's: the entropy factor (and
-    in Combined mode the IoC factor) is one constant, fixed in the fitness."""
-    cipher_codes = text_to_codes(ciphertext)
-    text_ioc = calculate_ioc(ciphertext)
-    fitness = Fitness(ngram_model, ent_weight, fixed_letters=cipher_codes)
-    if scoring_mode == '3':
-        fitness.fixed_factor *= 1.0 - ioc_penalty_for(text_ioc, min_ioc, max_ioc) * 20.0
-    solver = LayeredSolver(cipher_codes, [SubstitutionLayer()], fitness)
-    iterations = annealing_steps(starting_temp, cooling_rate, steps_per_temp)
-
-    print(f"\n{YELLOW}Starting Simulated Annealing (Substitution, C engine)...{RESET}")
-    print(f"{GREY}Starting Temp: {starting_temp} | Cooling Rate: {cooling_rate} | Steps/Temp: {steps_per_temp} "
-          f"| {iterations:,} steps{RESET}\n")
-
-    def report(step, temperature, best, state):
-        sample_text = codes_to_text(cipher_codes.translate(bytes(state[0]) + bytes(230)))[:35]
-        print(f"Temp: {temperature:>5.2f} | Best Score: {GREEN}{best:>8.2f}{RESET} | IoC: {YELLOW}{text_ioc:.4f}{RESET} "
-              f"| Text: {sample_text}...", end='\r')
-
-    start_time = time.time()
-    if iterations:
-        solver.anneal(Schedule(iterations, starting_temp, 0.1), report)
-    best_score = solver.polish()
-    table = solver.snapshot()[0]
-    key = [0] * 26
-    for cipher, plain in enumerate(table):
-        key[plain] = cipher
-    best_key = "".join(ALPHABET[code] for code in key)
-    best_text = codes_to_text(solver.plaintext())
-    print(f"\n{GREEN}Annealing Pass Complete in {time.time() - start_time:.2f}s! Best Score: {best_score:.2f} "
-          f"| IoC: {text_ioc:.4f}{RESET}")
-    return best_key, best_score, text_ioc, best_text
+def format_key(alphabet, key):
+    rows = key_rows(alphabet, key)
+    if all(len(symbols) == 1 for _, symbols in rows):
+        width = max(len(symbols[0]) for _, symbols in rows)
+        plain = " ".join(letter.rjust(width) for letter, _ in rows)
+        cipher = " ".join(symbols[0].rjust(width) for _, symbols in rows)
+        return f"Plain:  {plain}\nCipher: {cipher}"
+    return "\n".join(f"{letter} = {' '.join(symbols)}" for letter, symbols in rows)
 
 
-def save_results_to_file(results: List[Dict], filename: str, numeric_mapping=None):
+def save_results(results, tokens, filename):
     try:
-        with open(filename, 'w', encoding='utf-8') as f:
-            f.write("Simulated Annealing Substitution Results\n")
-            f.write("=======================================\n\n")
-            for idx, res in enumerate(results, start=1):
-                f.write(f"Rank #{idx}\n")
-                if numeric_mapping:
-                    inv_map = {v: k for k, v in numeric_mapping.items()}
-                    f.write(f"Plaintext Mapping:  {ALPHABET}\n")
-                    cipher_row = "".join(inv_map.get(c, '-').rjust(3) for c in res['key'])
-                    f.write(f"Ciphertext Mapping: {cipher_row}\n")
-                else:
-                    f.write(f"Plaintext Alphabet:  {ALPHABET}\n")
-                    f.write(f"Ciphertext Mapping: {res['key']}\n")
-                f.write(f"Fitness Score: {res['score']:.2f}\n")
-                f.write(f"IoC Score:     {res['ioc']:.4f}\n")
-                f.write(f"Plaintext (Raw):\n{res['text']}\n")
-                if res.get('spaced_text'):
-                    f.write(f"Plaintext (Spaced):\n{res['spaced_text']}\n")
-                f.write("-" * 40 + "\n\n")
-        print(f"\n{GREEN}Results successfully saved to {filename}{RESET}")
-    except IOError as e:
-        print(f"\n{RED}Error saving file: {e}{RESET}")
+        with open(filename, "w", encoding="utf-8") as handle:
+            handle.write("Substitution Solver results\n===========================\n\n")
+            for rank, (fitness, key) in enumerate(results, start=1):
+                handle.write(f"Rank #{rank}  fitness {fitness:.2f}\n{format_key(tokens[0].alphabet, key)}\n")
+                for t, letters in zip(tokens, decrypt(tokens, key)):
+                    handle.write(f"{t.lay_over(letters)}\n")
+                handle.write("-" * 40 + "\n\n")
+        print(f"{GREEN}Results saved to {filename}{RESET}")
+    except OSError as error:
+        print(f"{RED}Could not save the file: {error}{RESET}")
+
+
+# ------------------------------------------------------------------ menu
+
+def read_ciphertexts():
+    """One ciphertext typed or pasted, or the lines of a .txt file. Returns a list."""
+    # (no "file" or "path" in the prompt: the session hook would not offer the session ciphertext)
+    answer = input(f"{GREY}Enter substitution ciphertext (or a .txt with one per line): {RESET}").strip()
+    path = answer.strip('"\'')
+    if path.lower().endswith(".txt") and os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = [line.strip() for line in handle if line.strip()]
+        if len(lines) > 1:
+            together = input(f"{len(lines)} ciphertexts in the file. Solve them together with one key? "
+                             f"([Y]/n): ").strip().lower() != "n"
+            return lines if together else [" ".join(lines)]
+        return lines
+    return [answer] if answer else []
+
+
+def choose_reading(texts):
+    """Show how the text was read and let the user change it (symbols.choose_reading).
+    Returns the prepare() options and the Tokens."""
+    return sy.choose_reading(lambda **options: prepare(texts, **options))
+
+
+def _number(prompt, default, kind=float):
+    answer = input(prompt).strip().replace(",", "")
+    try:
+        return kind(answer) if answer else default
+    except ValueError:
+        print(f"{YELLOW}Not a number; using {default}.{RESET}")
+        return default
 
 
 def run():
     import native
     native.require()            # the search runs in C
-    banner("Simulated Annealing: Substitution", "Breaks simple substitution with n-gram scoring")
-    
-    ciphertext_input = input(f"{GREY}Enter substitution ciphertext: {RESET}").upper()
-    if not ciphertext_input:
+    banner("Substitution Solver", "Simple or homophonic substitution on letters, digits, signs or numbers")
+    texts = read_ciphertexts()
+    if not texts:
         return
-        
-    ciphertext, numeric_mapping = parse_ciphertext(ciphertext_input)
-    if not ciphertext:
-        print(f"{RED}No valid ciphertext found.{RESET}")
+    options, tokens = choose_reading(texts)
+    total = sum(len(t) for t in tokens)
+    if total < 2 or tokens[0].size < 2:
+        print(f"{RED}No ciphertext to solve.{RESET}")
         return
-
-    selected_ngram_path = select_ngram_path()
-    print(f"{GREY}Loading N-gram model from: {YELLOW}{selected_ngram_path.name}{RESET}")
-    ngram_model = load_ngram_scores(selected_ngram_path)
-
-    print(f"\n{GREY}Select Ranking/Optimization Metric:{RESET}")
-    print(f"  [{YELLOW}1{RESET}] Pure N-Grams (Standard AZDecrypt likelihood)")
-    print(f"  [{YELLOW}2{RESET}] Pure IoC Target Range (Detect transposed / intermediate output)")
-    print(f"  [{YELLOW}3{RESET}] Combined (N-Grams weighted by Target IoC Range) [RECOMMENDED]")
-    scoring_mode = input(f"Selection (default {YELLOW}3{RESET}): ").strip() or '3'
-
-    min_ioc, max_ioc = 0.060, 0.070
-    if scoring_mode in ['2', '3']:
-        min_in = input(f"Enter target MIN IoC (default {YELLOW}0.060{RESET}): ").strip()
-        min_ioc = float(min_in) if min_in else 0.060
-        max_in = input(f"Enter target MAX IoC (default {YELLOW}0.070{RESET}): ").strip()
-        max_ioc = float(max_in) if max_in else 0.070
-
-    # Simple substitution cannot change the IoC (it only relabels letters), so
-    # every key has the ciphertext's IoC. Pure-IoC mode would score all keys
-    # equally (a random walk), and in combined mode the IoC term is a constant
-    # factor that, if <= 0, would make the search minimise English-likeness.
-    cipher_ioc = calculate_ioc(ciphertext)
-    print(f"{GREY}Ciphertext IoC: {YELLOW}{cipher_ioc:.4f}{GREY} (unchanged by any substitution key){RESET}")
-    if scoring_mode == '2':
-        print(f"{YELLOW}Pure IoC cannot rank substitution keys; using Combined mode instead.{RESET}")
-        scoring_mode = '3'
-    if scoring_mode == '3' and 1.0 - ioc_penalty_for(cipher_ioc, min_ioc, max_ioc) * 20.0 <= 0:
-        print(f"{YELLOW}IoC is far outside the target range; using Pure N-Grams so the search is not inverted.{RESET}")
-        scoring_mode = '1'
-
-    print(f"\n{GREY}Configure Simulated Annealing Parameters:{RESET}")
-    
-    t_in = input(f"Starting Temperature (default {YELLOW}20.0{RESET}): ")
-    starting_temp = float(t_in) if t_in else 20.0
-    
-    c_in = input(f"Cooling Rate (default {YELLOW}0.995{RESET}): ")
-    cooling_rate = float(c_in) if c_in else 0.995
-    
-    s_in = input(f"Steps per temperature (default {YELLOW}1000{RESET}): ")
-    steps_per_temp = int(s_in) if s_in else 1000
-    
-    r_in = input(f"Number of passes to run (default {YELLOW}3{RESET}): ")
-    runs = int(r_in) if r_in else 3
-    
-    ew_in = input(f"Entropy Weight (AZDecrypt default ~{YELLOW}0.5{RESET}): ")
-    ent_weight = float(ew_in) if ew_in else 0.5
-
-    sp_in = input(f"Automatically insert spaces into output? ([Y]/n): ").strip().lower()
-    enable_spacing = sp_in != 'n'
-    spacing_model = None
-    if enable_spacing:
-        spacing_path = select_spacing_model_path(selected_ngram_path)
-        print(f"{GREY}Loading spacing model from: {YELLOW}{spacing_path.name}{RESET}")
-        spacing_model = load_spacing_model(spacing_path)
-        _ = spacing_model.scores
-    
-    all_results = []
-    
-    for i in range(runs):
-        print(f"\n{YELLOW}--- PASS {i+1} OF {runs} ---{RESET}")
-        key, score, ioc_val, text = run_simulated_annealing(
-            ciphertext, ngram_model, starting_temp, cooling_rate, steps_per_temp, ent_weight, scoring_mode, min_ioc, max_ioc
-        )
-        
-        spaced_text = add_spaces(text, spacing_model) if enable_spacing and spacing_model else ""
-        all_results.append({
-            'key': key,
-            'score': score,
-            'ioc': ioc_val,
-            'text': text,
-            'spaced_text': spaced_text
-        })
-
-    all_results.sort(key=lambda x: x['score'], reverse=True)
-    best = all_results[0]
-            
-    print(f"\n{YELLOW}================ FINAL BEST RESULT ================{RESET}")
-    if numeric_mapping:
-        inv_map = {v: k for k, v in numeric_mapping.items()}
-        print(f"Key Mapping: {' '.join(c.rjust(2) for c in ALPHABET)}  <-- Plaintext")
-        cipher_row = [inv_map.get(c, '-').rjust(2) for c in best['key']]
-        print(f"             {' '.join(cipher_row)}  <-- Ciphertext")
+    if tokens[0].size > 26:
+        print(f"{GREY}{tokens[0].size} symbols, more than 26 letters: the key is homophonic "
+              f"(several symbols per letter).{RESET}")
+        homophonic = True
     else:
-        print(f"Key Mapping: {ALPHABET}  <-- Plaintext")
-        print(f"             {best['key']}  <-- Ciphertext")
-        
-    print(f"Fitness Score: {GREEN}{best['score']:.2f}{RESET}")
-    print(f"Final IoC:     {GREEN}{best['ioc']:.4f}{RESET}")
-    print(f"\nPlaintext (Raw):\n{GREEN}{best['text']}{RESET}")
+        homophonic = input(f"Key: ({YELLOW}1{RESET}) simple, one symbol per letter [default]  "
+                           f"({YELLOW}2{RESET}) homophonic, symbols may share a letter: ").strip() == "2"
+    if total < 60:
+        print(f"{YELLOW}Only {total} symbols: short texts often have several readings; "
+              f"solving several ciphertexts with one key together helps.{RESET}")
 
-    if best.get('spaced_text'):
-        print(f"\nPlaintext (Spaced):\n{CYAN}{best['spaced_text']}{RESET}")
+    ngram_path = select_ngram_path()
+    print(f"{GREY}Model: {YELLOW}{ngram_path.name}{RESET}")
+    model = load_ngram_scores(ngram_path)
+    _ = model.scores
 
-    if len(all_results) > 1:
-        print(f"\n{YELLOW}--- TOP RANKED PASSES ---{RESET}")
-        for idx, res in enumerate(all_results[:5], start=1):
-            print(f"Rank #{idx}: Score: {GREEN}{res['score']:.2f}{RESET} | IoC: {YELLOW}{res['ioc']:.4f}{RESET} | Text: {res['text'][:40]}...")
+    steps = _number(f"Steps per pass (default {YELLOW}{DEFAULT_STEPS:,}{RESET}): ", DEFAULT_STEPS, int)
+    passes = max(1, _number(f"Independent passes (default {YELLOW}{DEFAULT_PASSES}{RESET}): ", DEFAULT_PASSES, int))
+    t_start = _number(f"Starting temperature (default {YELLOW}20{RESET}): ", 20.0)
+    default_weight = HOMOPHONIC_WEIGHT if homophonic else SIMPLE_WEIGHT
+    weight = _number(f"Entropy weight (default {YELLOW}{default_weight}{RESET}): ", default_weight)
 
-    save_in = input(f"\nExport results to a .txt file? ({YELLOW}Y/n{RESET}): ").strip().lower()
-    if save_in != 'n':
-        fname = input("Enter filename (default: substitution_results.txt): ").strip()
-        if not fname:
-            fname = "substitution_results.txt"
-        if not fname.endswith(".txt"):
-            fname += ".txt"
-        save_results_to_file(all_results, fname, numeric_mapping)
+    # real word breaks: groups of different lengths (equal groups are a transmission grouping)
+    word_breaks = tokens[0].digit_mode != "numbers" and len({len(w) for t in tokens for w in t.words()}) > 1
+    spacing_model = None
+    if not word_breaks and input("Insert word spaces into the plaintext? ([Y]/n): ").strip().lower() != "n":
+        spacing_model = load_spacing_model(select_spacing_model_path(ngram_path))
+        _ = spacing_model.scores
+
+    import compute
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    jobs = [{"texts": texts, **options, "ngram_path": str(ngram_path), "homophonic": homophonic, "steps": steps,
+             "t_start": t_start, "weight": weight, "seed": random.getrandbits(64)} for _ in range(passes)]
+    workers = compute.workers(passes)
+    print(f"\n{GREY}{passes} pass(es) of {steps:,} steps on {workers} process(es), "
+          f"{'homophonic' if homophonic else 'simple'} key...{RESET}")
+    started, results = time.time(), []
+    try:
+        if workers == 1:
+            for done, job in enumerate(jobs, start=1):
+                results.append(solve_job(job))
+                print(f"  pass {done}/{passes} | best fitness {max(r[0] for r in results):.2f}", end="\r")
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                for done, future in enumerate(as_completed([pool.submit(solve_job, job) for job in jobs]), start=1):
+                    results.append(future.result())
+                    print(f"  pass {done}/{passes} | best fitness {max(r[0] for r in results):.2f}", end="\r")
+    except KeyboardInterrupt:
+        print(f"\n{YELLOW}Interrupted; showing the finished passes.{RESET}")
+    if not results:
+        return
+    results.sort(key=lambda r: -r[0])
+    fitness, key = results[0]
+    plains = decrypt(tokens, key)
+    agreeing = sum(1 for _, other in results if decrypt(tokens, other) == plains)
+    print(f"\n{GREEN}Done in {time.time() - started:.0f} s.{RESET} Best fitness {BOLD}{fitness:.2f}{RESET}, "
+          f"{agreeing}/{len(results)} passes agree")
+    if ngram_path == default_ngram_path() and total >= 60:
+        # same-length references of the session language, scored with the same model
+        import cipher_profile as cp
+        print(f"{GREY}Verdict (same length): {cp.judge(fitness, cp.references(total))}{RESET}")
+    print(f"\n{BOLD}Key{RESET}\n{CYAN}{format_key(tokens[0].alphabet, key)}{RESET}")
+    print(f"\n{BOLD}Plaintext{RESET}")
+    for t, letters in zip(tokens, plains):
+        print(f"{GREEN}{t.lay_over(letters)}{RESET}")      # the plaintext in the ciphertext's own layout
+        if spacing_model is not None:
+            print(f"{CYAN}{add_spaces(letters, spacing_model)}{RESET}")
+    if len(results) > 1:
+        print(f"\n{GREY}Other passes:{RESET}")
+        for other_fitness, other in results[1:5]:
+            print(f"  {other_fitness:8.2f}  {''.join(decrypt(tokens, other))[:60]}")
+    if input(f"\nSave the results to a .txt file? ({YELLOW}y/N{RESET}): ").strip().lower() == "y":
+        name = input("File name (default substitution_results.txt): ").strip() or "substitution_results.txt"
+        save_results(results, tokens, name if name.endswith(".txt") else name + ".txt")
+
 
 if __name__ == "__main__":
     run()

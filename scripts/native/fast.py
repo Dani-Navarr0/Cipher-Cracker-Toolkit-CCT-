@@ -38,14 +38,6 @@ def _scores_pointer(scores):
     return pointer
 
 
-def ngram_total(codes, scores, size):
-    native.require()
-    lib = native.library()
-    if not isinstance(codes, bytes):
-        codes = bytes(codes)
-    return lib.cct_ngram_total(codes, len(codes), _scores_pointer(scores), size)
-
-
 def keyed_periodic_chi(counts, period, alphabets, mode, variant, expected):
     """counts: list of period lists of 26 ints; alphabets: list of 26-byte
     letter-code strings. Returns a list of total chi-squared values."""

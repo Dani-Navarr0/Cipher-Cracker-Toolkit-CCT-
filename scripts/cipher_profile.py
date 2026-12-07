@@ -1,36 +1,55 @@
 """Statistics for an unknown ciphertext, and the attack pathways they point to.
 
 Every test compares the ciphertext with reference samples of the SAME length:
-English passages, uniformly random letters, and shuffled copies of the
-ciphertext. A statistic is called "English-like" or "random-like" from where
-it falls in those samples (percentiles), the way the K4 workbench screens its
-hypotheses, so the thresholds adapt to the text length instead of being fixed
-numbers that only hold for long texts.
+passages of the session language (English unless another language is set
+with ngram_scoring.set_language), uniformly random letters, and shuffled
+copies of the ciphertext. A statistic is called "English-like" (or French-
+like, ...) or "random-like" from where it falls in those samples
+(percentiles), the way the K4 workbench screens its hypotheses, so the
+thresholds adapt to the text length instead of being fixed numbers that only
+hold for long texts.
 
 The statistics and what each one separates:
 
 * Index of coincidence (IoC). Substitution and transposition keep the
   plaintext's letter counts, so they keep English's IoC (~0.066); periodic,
   autokey and running keys flatten it towards random letters (~0.038).
-* Chi-squared against English letter frequencies. Low only when the letters
-  themselves are English, i.e. transposition (or no cipher).
+* Chi-squared against the language's letter frequencies. Low only when the
+  letters themselves are plaintext letters, i.e. transposition (or no cipher).
 * Adjacent-letter structure: how often adjacent pairs repeat, divided by what
   independent letters with the same counts would give. Both are unchanged by a
   simple substitution, and a transposition destroys the adjacency, so this
   separates "substitution only" from "substitution and transposition".
 * IoC of every L-th letter (period L). Under a periodic key of period L, each
-  column is one simple substitution of English, so its IoC returns to English.
+  column is one simple substitution of the plaintext, so its IoC returns to the
+  language's.
 * N-gram fitness (the solvers' own score). Used to judge decryptions.
+
+Ciphertexts with digits and signs. ``prepare`` reads a text in one of three
+ways (Prepared.kind): its A-Z letters (the classical reading, unchanged); a
+text of 2-6 symbols cut into fixed groups, each group relabelled as a letter
+(fractionation); or every symbol (symbols.tokenize: letters, digits, signs or
+whole numbers). With at most 26 distinct symbols, a symbol text is analysed as
+relabelled letters: the IoC, the adjacent-pair structure and the periodicity
+do not change under a substitution, so they hold for the symbols, while the
+letter frequencies and the n-gram fitness need the real letters and are not
+measured. With more than 26 distinct symbols the text is a homophonic
+substitution or a code: only the IoC over the symbols is measured.
 """
 import random
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+import symbols as sy
 from annealing import Fitness
-from layered import ALPHABET, ENGLISH_FREQUENCIES, TRANSPOSITION_MODES, PeriodicLayer
-from ngram_scoring import DEFAULT_NGRAM_PATH, codes_to_text, load_ngram_scores, text_to_codes
+from layered import ALPHABET, TRANSPOSITION_MODES, PeriodicLayer
+from ngram_scoring import (
+    ENGLISH_FREQUENCIES, codes_to_text, current_language, default_ngram_path, language_corpus_path,
+    load_ngram_scores, text_to_codes,
+)
 from rail_fence import rail_order
 from transposition_core import make_permuter
 
@@ -38,10 +57,19 @@ from transposition_core import make_permuter
 LOW_Q, HIGH_Q = 0.02, 0.98
 REFERENCE_SAMPLES = 400
 PERIOD_SAMPLES = 200
+# Shortest text the analysis accepts, in symbols (letters, or every symbol of a symbol reading).
 MIN_LETTERS = 20
+# A text's digits and signs are taken for clear text (and left out) when they
+# are under this share of its symbols and none is written against a letter.
+CLEAR_TEXT_SHARE = 0.10
 
 
 # ------------------------------------------------------------------ references
+
+def language_name(language: str | None = None) -> str:
+    """Display name of a language ('English', 'French'); default: the session language."""
+    return (language or current_language()).capitalize()
+
 
 @lru_cache(maxsize=1)
 def english_corpus() -> bytes:
@@ -54,11 +82,53 @@ def english_corpus() -> bytes:
     return text_to_codes(prose)
 
 
-def english_samples(length: int, count: int, seed: int) -> list:
-    corpus = english_corpus()
+@lru_cache(maxsize=None)
+def _corpus(language: str) -> bytes:
+    if language == "english":
+        return english_corpus()
+    path = language_corpus_path(language)
+    if path is None:
+        raise FileNotFoundError(f"No reference sentences for {language_name(language)}: expected "
+                                f"'{language_name(language)} normalization.txt' in N-grams/N-gram normalization.")
+    return text_to_codes(path.read_text(encoding="ascii", errors="ignore"))
+
+
+def reference_corpus(language: str | None = None) -> bytes:
+    """The plaintext every same-length reference passage is cut from, as 0-25
+    codes. English: english_corpus (unchanged). Another language: its sample
+    sentences from the AZdecrypt normalization files
+    (ngram_scoring.language_corpus_path), joined. Default: the session language."""
+    return _corpus(language or current_language())
+
+
+def language_samples(length: int, count: int, seed: int, language: str | None = None) -> list:
+    """``count`` passages of ``length`` letters from reference_corpus(language),
+    at random offsets drawn with ``seed`` (deterministic)."""
+    corpus = reference_corpus(language)
     rng = random.Random(seed)
     return [corpus[start:start + length]
             for start in (rng.randrange(0, len(corpus) - length) for _ in range(count))]
+
+
+@lru_cache(maxsize=None)
+def letter_frequencies(language: str = "english") -> tuple:
+    """Letter frequencies (percent, A-Z order) for chi-squared. English: the
+    toolkit's one English table (ngram_scoring.ENGLISH_FREQUENCIES). Another
+    language: counted in its reference corpus, each count plus one so that no
+    letter has frequency 0."""
+    if language == "english":
+        return ENGLISH_FREQUENCIES
+    corpus = _corpus(language)
+    counts = [corpus.count(code) + 1 for code in range(26)]
+    total = sum(counts)
+    return tuple(100 * count / total for count in counts)
+
+
+@lru_cache(maxsize=None)
+def language_ioc(language: str = "english") -> float:
+    """The plaintext IoC in Friedman's formula: 0.0667 for English (the value
+    the toolkit has always used), else the IoC of the language's reference corpus."""
+    return 0.0667 if language == "english" else ioc(_corpus(language))
 
 
 class Reference:
@@ -99,19 +169,21 @@ def letter_counts(codes) -> list:
 
 
 def ioc(codes) -> float:
+    """IoC of 0-25 codes (symbols.index_of_coincidence takes any alphabet)."""
     total = len(codes)
     if total < 2:
         return 0.0
     return sum(n * (n - 1) for n in letter_counts(codes)) / (total * (total - 1))
 
 
-def chi_squared(codes) -> float:
+def chi_squared(codes, frequencies=ENGLISH_FREQUENCIES) -> float:
+    """Chi-squared of the letter counts against ``frequencies`` (percent, A-Z)."""
     total = len(codes)
     if not total:
         return 0.0
     chi = 0.0
     for code, observed in enumerate(letter_counts(codes)):
-        expected = ENGLISH_FREQUENCIES[code] * total / 100
+        expected = frequencies[code] * total / 100
         chi += (observed - expected) ** 2 / expected
     return chi
 
@@ -120,7 +192,7 @@ def adjacency(codes) -> float:
     """Repeat rate of adjacent letter pairs divided by the rate expected for
     independent letters with the same counts (IoC squared). About 1 for
     shuffled letters, clearly above 1 for English in its own order.
-    Unchanged by any simple substitution."""
+    Unchanged by any simple substitution. Codes 0-25."""
     pairs = len(codes) - 1
     letters_ioc = ioc(codes)
     if pairs < 2 or letters_ioc <= 0:
@@ -141,47 +213,89 @@ def column_ioc(codes, period: int) -> float:
     return numerator / denominator if denominator else 0.0
 
 
+def fitness_function(ngram_path=None) -> Fitness:
+    """The solvers' fitness (mean n-gram score x entropy^0.5); higher = closer to
+    the model's language. Default model: the session language's
+    (ngram_scoring.default_ngram_path)."""
+    return _fitness(str(ngram_path or default_ngram_path()))
+
+
 @lru_cache(maxsize=8)
-def fitness_function(ngram_path: str = str(DEFAULT_NGRAM_PATH)) -> Fitness:
-    """The solvers' fitness (mean n-gram score x entropy^0.5); higher = more English."""
+def _fitness(ngram_path: str) -> Fitness:
     return Fitness(load_ngram_scores(ngram_path), 0.5)
 
 
-@lru_cache(maxsize=16)
-def references(length: int, ngram_path: str = str(DEFAULT_NGRAM_PATH), samples: int = REFERENCE_SAMPLES) -> dict:
+def references(length: int, ngram_path=None, samples: int = REFERENCE_SAMPLES, language: str | None = None) -> dict:
     """Reference distributions for texts of ``length`` letters (deterministic):
-    English passages, shuffled copies of them and uniformly random letters.
-    The shuffles, random texts and every statistic are computed in C
+    passages of ``language`` (default: the session language), shuffled copies
+    of them and uniformly random letters, scored with ``ngram_path`` (default:
+    the session language's model). The keys named 'english_*' hold the
+    language's passages (the names predate other languages); 'language' names
+    it. The shuffles, random texts and every statistic are computed in C
     (native/screens_stats.c, the definitions of ioc, chi_squared, adjacency and
-    the fitness below)."""
+    the fitness above)."""
+    return _references(length, str(ngram_path or default_ngram_path()), samples, language or current_language())
+
+
+@lru_cache(maxsize=16)
+def _references(length: int, ngram_path: str, samples: int, language: str) -> dict:
     from native import screens
-    fitness = fitness_function(ngram_path)
-    english = english_samples(length, samples, seed=length)
-    shuffled, uniform = screens.reference_samples(english, length, seed=length + 1)
-    english_stats = screens.text_stats(english, length, fitness, ENGLISH_FREQUENCIES)
-    shuffled_stats = screens.text_stats(shuffled, length, fitness, ENGLISH_FREQUENCIES, ("adjacency", "fitness"))
-    random_stats = screens.text_stats(uniform, length, fitness, ENGLISH_FREQUENCIES, ("ioc",))
+    fitness = _fitness(ngram_path)
+    frequencies = letter_frequencies(language)
+    plain = language_samples(length, samples, seed=length, language=language)
+    shuffled, uniform = screens.reference_samples(plain, length, seed=length + 1)
+    plain_stats = screens.text_stats(plain, length, fitness, frequencies)
+    shuffled_stats = screens.text_stats(shuffled, length, fitness, frequencies, ("adjacency", "fitness"))
+    random_stats = screens.text_stats(uniform, length, fitness, frequencies, ("ioc",))
     return {
-        'english_ioc': Reference(english_stats['ioc']),
+        'english_ioc': Reference(plain_stats['ioc']),
         'random_ioc': Reference(random_stats['ioc']),
-        'english_chi': Reference(english_stats['chi']),
-        'english_adjacency': Reference(english_stats['adjacency']),
+        'english_chi': Reference(plain_stats['chi']),
+        'english_adjacency': Reference(plain_stats['adjacency']),
         'shuffled_adjacency': Reference(shuffled_stats['adjacency']),
-        'english_fitness': Reference(english_stats['fitness']),
+        'english_fitness': Reference(plain_stats['fitness']),
         'shuffled_fitness': Reference(shuffled_stats['fitness']),
+        'english_distinct': Reference(len(set(text)) for text in plain),
+        'language': language,
     }
 
 
 # ------------------------------------------------------------------ input handling
 
+READINGS = ("auto", "letters", "symbols")
+_MOSTLY_DIGITS = "The text is mostly digits"     # the note a failed regrouping leaves
+
+
 @dataclass
 class Prepared:
-    """The ciphertext as letter codes, plus what was noticed about the raw input."""
-    raw: str
+    """The ciphertext as codes, plus what was noticed about the raw input.
+
+    ``kind`` says what the codes are:
+      "letters"   the A-Z letters as codes 0-25 (an accented letter counts as
+                  its base letter); digits and signs, if any, are left out
+                  (``ignored`` counts them);
+      "regrouped" a text of 2-6 distinct symbols cut into groups of a fixed
+                  size, each distinct group relabelled as a letter;
+      "symbols"   every symbol (``tokens``, a symbols.Tokens): codes are the
+                  symbol indices 0..K-1 of tokens.alphabet (letters A-Z first,
+                  numbers by value, then signs). For K <= 26 they read as
+                  relabelled letters; for K > 26 they are not letters and must
+                  never reach the C scoring, which expects 0-25."""
     codes: bytes
     notes: list = field(default_factory=list)
     word_lengths: list = field(default_factory=list)
     regrouped: str = ""      # description when symbols were regrouped into letters
+    kind: str = "letters"
+    tokens: object = None
+    mapping: str = ""        # description of a symbol reading (symbol -> letter)
+    ignored: int = 0         # characters other than A-Z letters a "letters" reading left out
+    letters: int = 0         # A-Z letters in the text
+
+    @property
+    def alphabet_size(self) -> int:
+        """How many distinct codes the reading can hold: the symbol count for a
+        symbol reading, else the 26 letters."""
+        return self.tokens.size if self.kind == "symbols" else 26
 
 
 def regroup_symbols(symbols: str):
@@ -205,25 +319,46 @@ def regroup_symbols(symbols: str):
     return "".join(letter_for[g] for g in groups), group, "".join(distinct)
 
 
-def prepare(raw: str) -> Prepared:
-    text = raw.strip()
+def _fold_accents(text: str) -> str:
+    """Accented letters as their base letters (é -> e), as symbols.tokenize reads them."""
+    if text.isascii():
+        return text
+    out = []
+    for ch in text:
+        if ch.isalpha() and not ch.isascii():
+            ch = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c)) or ch
+        out.append(ch)
+    return "".join(out)
+
+
+def _group_notes(word_lengths: list, unit: str, boundaries: str):
+    """Notes on the groups of a spaced text; the word lengths are kept only when
+    the groups differ in length (equal groups are a transmission grouping)."""
+    lengths = Counter(word_lengths)
+    notes = [f"The text is split into {len(word_lengths)} groups; lengths: "
+             + ", ".join(f"{n}x{length}" for length, n in sorted(lengths.items())[:12]) + "."]
+    if len(lengths) == 1:
+        notes.append(f"Every group has {word_lengths[0]} {unit}: that is a transmission grouping, not word boundaries.")
+        return notes, []
+    notes.append(boundaries)
+    return notes, word_lengths
+
+
+def _read_letters(text: str, digits_note: bool = True) -> Prepared:
+    """The letter reading (the analyzer's only reading before symbols): the A-Z
+    letters, or a text of 2-6 symbols regrouped. ``digits_note``: say how many
+    digits were left out."""
     letters = re.sub(r"[^A-Za-z]", "", text).upper()
     digits = re.sub(r"[^0-9]", "", text)
     notes, word_lengths = [], []
+    letter_count = len(letters)
 
     words = re.findall(r"[A-Za-z]+", text)
     if len(words) >= 4 and re.search(r"\s", text):
-        word_lengths = [len(w) for w in words]
-        lengths = Counter(word_lengths)
-        notes.append(f"The text is split into {len(words)} groups; lengths: "
-                     + ", ".join(f"{n}x{length}" for length, n in sorted(lengths.items())[:12]) + ".")
-        if len(lengths) == 1:
-            notes.append(f"Every group has {word_lengths[0]} letters: that is a transmission grouping, "
-                         f"not word boundaries.")
-            word_lengths = []
-        else:
-            notes.append("Groups of different lengths may be real word boundaries: a simple substitution that "
-                         "kept them can be attacked by word patterns (tool 14).")
+        notes, word_lengths = _group_notes(
+            [len(w) for w in words], "letters",
+            "Groups of different lengths may be real word boundaries: a simple substitution that "
+            "kept them can be attacked by word patterns (tool 14).")
 
     # Mostly digits, or only a handful of distinct letters: fractionation.
     symbols = digits if len(digits) > len(letters) else letters
@@ -237,20 +372,124 @@ def prepare(raw: str) -> Prepared:
                          f"(first group = A, next new group = B, ...) and the analysis below is of that text.")
             letters = converted_letters
         elif len(digits) > len(letters):
-            notes.append(f"The text is mostly digits ({len(digits)}), with {len(set(digits))} distinct digits; "
+            notes.append(f"{_MOSTLY_DIGITS} ({len(digits)}), with {len(set(digits))} distinct digits; "
                          f"it could not be read as groups of a fixed size.")
-    if len(digits) and len(letters) and not regrouped and len(digits) <= len(letters):
+    if digits_note and len(digits) and len(letters) and not regrouped and len(digits) <= len(letters):
         notes.append(f"{len(digits)} digit(s) in the text were ignored.")
-    return Prepared(raw=text, codes=text_to_codes(letters), notes=notes,
-                    word_lengths=word_lengths, regrouped=regrouped)
+    return Prepared(codes=text_to_codes(letters), notes=notes, word_lengths=word_lengths, regrouped=regrouped,
+                    kind="regrouped" if regrouped else "letters", letters=letter_count)
+
+
+def _other_symbols(tokens) -> tuple:
+    """(characters, touching) for the symbols that are not single A-Z letters:
+    how many characters of the text they take, and whether any of them is
+    written against a letter (as in '175t6e')."""
+    text, count, touching = tokens.raw, 0, False
+    for symbol, (start, end) in zip(tokens.symbols, tokens.spans):
+        if len(symbol) == 1 and "A" <= symbol <= "Z":
+            continue
+        count += end - start
+        touching = touching or (start > 0 and text[start - 1].isalpha()) or (end < len(text) and text[end].isalpha())
+    return count, touching
+
+
+def _read_symbols(tokens, classic: Prepared) -> Prepared:
+    """Every symbol of the text (see Prepared)."""
+    k = tokens.size
+    has_digits = any(s.isdecimal() for s in tokens.alphabet)
+    how = f"Read as {tokens.describe()}" + (f"; {sy.DIGIT_READINGS[tokens.digit_mode]}" if has_digits else "")
+    notes = [note for note in classic.notes if note.startswith(_MOSTLY_DIGITS)]
+    word_lengths = []
+    words = tokens.words()
+    if not (has_digits and tokens.digit_mode == "numbers") and len(words) >= 4 and re.search(r"\s", tokens.raw):
+        group_notes, word_lengths = _group_notes([len(w) for w in words], "symbols",
+                                                 "Groups of different lengths may be real word boundaries "
+                                                 "(a substitution keeps their lengths).")
+        notes += group_notes
+    if k <= 26:
+        pairs = " ".join(f"{symbol if len(symbol) <= 10 else symbol[:8] + '...'}->{ALPHABET[code]}"
+                         for code, symbol in enumerate(tokens.alphabet))
+        mapping = (f"{how}: every symbol counts. Each distinct symbol was given a letter ({pairs}) and the "
+                   f"analysis below is of that relabelled text. A substitution does not change the IoC, the "
+                   f"adjacent-pair structure or the periodicity, so those results hold for the symbols; letter "
+                   f"frequencies and n-gram fitness need the real letters and are not measured. Tool 13 "
+                   f"(Substitution Solver) reads such texts directly.")
+    else:
+        mapping = (f"{how}: every symbol counts. {k} distinct symbols are more than the 26 letters, so they "
+                   f"cannot be relabelled as letters: the letter statistics and the periodicity are not "
+                   f"measured, and the IoC is taken over the symbols. Tool 13 (Substitution Solver) reads such "
+                   f"texts directly, with a homophonic key.")
+    return Prepared(codes=tokens.codes, notes=notes, word_lengths=word_lengths, kind="symbols", tokens=tokens,
+                    mapping=mapping, letters=classic.letters)
+
+
+def prepare(raw: str, reading: str = "auto") -> Prepared:
+    """The ciphertext as codes (see Prepared for the kinds).
+
+    ``reading``:
+      "auto"     a text of A-Z letters only: the letters (exactly as before
+                 symbols were supported). Otherwise the regrouped reading when
+                 it applies (as before) and the symbols outside the regrouped
+                 class are under CLEAR_TEXT_SHARE of the text; the letters
+                 alone when the digits and signs look like clear text (under
+                 CLEAR_TEXT_SHARE of the symbols, none written against a
+                 letter, and at least MIN_LETTERS letters); else every symbol.
+      "letters"  the reading before symbols were supported: letters only, or
+                 regrouped.
+      "symbols"  every symbol, unless the text has only A-Z letters."""
+    if reading not in READINGS:
+        raise ValueError(f"reading must be one of {', '.join(READINGS)}")
+    text = raw.strip()
+    try:
+        tokens = sy.tokenize(text)
+    except ValueError as error:     # more than 256 distinct symbols, or a digit symbols.py cannot order
+        classic = _read_letters(_fold_accents(text))
+        classic.notes.append(f"Only the letters are analysed: the other symbols could not be read ({error}).")
+        return classic
+    others, touching = _other_symbols(tokens)
+    classic = _read_letters(_fold_accents(text), digits_note=reading == "letters")
+    if classic.kind == "letters":
+        classic.ignored = others
+    if not others or reading == "letters":
+        return classic
+    if reading == "auto":
+        total = classic.letters + others
+        if classic.kind == "regrouped":
+            # Regrouping reads one class (the digits, or else the letters); keep it
+            # when the symbols outside that class are few, as for letters.
+            digits = len(re.sub(r"[^0-9]", "", text))
+            if total - (digits if digits > classic.letters else classic.letters) < CLEAR_TEXT_SHARE * total:
+                return classic
+        elif not touching and classic.letters >= MIN_LETTERS and others < CLEAR_TEXT_SHARE * total:
+            classic.notes.append(
+                f"{others} digit or sign character(s) were left out: they stand apart from the letters and make "
+                f"up under {CLEAR_TEXT_SHARE:.0%} of the text, so they were taken for clear text (a number, a "
+                f"date, a sign). They can be read as cipher symbols instead.")
+            return classic
+    return _read_symbols(tokens, classic)
+
+
+def number_positions(tokens) -> list | None:
+    """The numbers of a text read as numbers, when they look like alphabet
+    positions: more than half of the symbols are numbers and at least 90% of
+    those are 30 or less (A = 1 ... Z = 26, or A = 0, possibly shifted).
+    None otherwise."""
+    if tokens is None or tokens.digit_mode != "numbers":
+        return None
+    numbers = [int(s) for s in tokens.symbols if s.isdecimal()]
+    if 2 * len(numbers) <= len(tokens) or sum(v <= 30 for v in numbers) < 0.9 * len(numbers):
+        return None
+    return numbers
 
 
 # ------------------------------------------------------------------ periodicity
 
-def periodicity(codes, max_period: int, samples: int = PERIOD_SAMPLES, seed: int = 7) -> list:
+def periodicity(codes, max_period: int, samples: int = PERIOD_SAMPLES, seed: int = 7,
+                language: str | None = None) -> list:
     """Column IoC for periods 1..max_period with two references per period:
-    shuffled copies of the ciphertext (no period: chance) and English samples
-    split the same way (what a periodic key of that period would leave).
+    shuffled copies of the ciphertext (no period: chance) and passages of the
+    language (default: the session language) split the same way (what a
+    periodic key of that period would leave).
 
     ``z`` is the distance from the chance mean in chance standard deviations.
     Many periods are tested at once, so a single period passing at the 2%
@@ -258,17 +497,18 @@ def periodicity(codes, max_period: int, samples: int = PERIOD_SAMPLES, seed: int
     threshold is therefore Bonferroni-corrected (see ``z_threshold``).
 
     The shuffles and every column IoC are computed in C
-    (native/screens_stats.c); ``seed`` seeds its random generator."""
+    (native/screens_stats.c, which counts codes 0-25); ``seed`` seeds its
+    random generator."""
     from native import screens
-    english = english_samples(len(codes), samples, seed=len(codes) + 2)
-    values, columns = screens.periodicity(bytes(codes), max_period, english, seed)
+    plain = language_samples(len(codes), samples, seed=len(codes) + 2, language=language)
+    values, columns = screens.periodicity(bytes(codes), max_period, plain, seed)
     threshold = z_threshold(max_period - 1)
     rows = []
-    for period, value, (chance, english_values) in zip(range(1, max_period + 1), values, columns):
+    for period, value, (chance, plain_values) in zip(range(1, max_period + 1), values, columns):
         chance_mean = sum(chance) / len(chance)
         chance_sd = (sum((x - chance_mean) ** 2 for x in chance) / len(chance)) ** 0.5 or 1e-9
         chance = Reference(chance)
-        hypothesis = Reference(english_values)
+        hypothesis = Reference(plain_values)
         z = (value - chance_mean) / chance_sd
         rows.append({
             'period': period, 'ioc': value, 'z': z,
@@ -276,7 +516,7 @@ def periodicity(codes, max_period: int, samples: int = PERIOD_SAMPLES, seed: int
             'english_low': hypothesis.quantile(LOW_Q),
             'signal': z >= threshold,
             'english_like': value >= hypothesis.quantile(LOW_Q),
-            'english_values': english_values,
+            'english_values': plain_values,
         })
     return rows
 
@@ -289,18 +529,18 @@ def z_threshold(tests: int, family_error: float = 0.02) -> float:
 
 
 def likely_periods(rows) -> list:
-    """Periods whose columns are above chance AND English-like, best first.
+    """Periods whose columns are above chance AND plaintext-like, best first.
 
     A true period's multiples pass as well, and a divisor of the true period
     can pass partly (its columns mix a few alphabets). For the strongest
     period P, a passing divisor d is preferred only when IoC(P) - IoC(d) is no
-    larger than English itself shows (98th percentile of the same difference
-    over the English samples): if d were the key length, splitting further
-    into P columns would not raise the IoC."""
+    larger than the plaintext itself shows (98th percentile of the same
+    difference over the reference passages): if d were the key length,
+    splitting further into P columns would not raise the IoC."""
     passing = [row for row in rows if row['period'] > 1 and row['signal']]
     if not any(row['english_like'] for row in passing):
         return []
-    # Ranked by signal strength. Not every passing period has to be English-like
+    # Ranked by signal strength. Not every passing period has to be plaintext-like
     # (a passage with a low IoC of its own falls just short at the true period).
     passing.sort(key=lambda row: -row['z'])
     by_period = {row['period']: row for row in rows}
@@ -324,10 +564,13 @@ def ordinal(number: int) -> str:
     return f"{number}{suffix}"
 
 
-def friedman_estimate(value: float) -> float | None:
-    if value <= 0.0385:
+def friedman_estimate(value: float, plain_ioc: float = 0.0667, random_ioc: float = 0.0385) -> float | None:
+    """Friedman's key-length estimate from an IoC; ``plain_ioc`` is the
+    plaintext's (language_ioc), ``random_ioc`` uniformly random text's (1/26
+    for letters, 1/K for K symbols). None when ``value`` is at or below random."""
+    if value <= random_ioc:
         return None
-    return (0.0667 - 0.0385) / (value - 0.0385)
+    return (plain_ioc - random_ioc) / (value - random_ioc)
 
 
 def kasiski(codes, min_length: int = 3, max_factor: int = 30) -> list:
@@ -373,6 +616,19 @@ def attack_affine(codes, fitness) -> list:
     return _best(out)
 
 
+def attack_numbers(numbers, fitness) -> list:
+    """Numbers as alphabet positions: for every offset a, number a is A,
+    a + 1 is B, ... (mod 26), so A = 1 and every Caesar shift on top of it
+    are among the 26 readings."""
+    base = bytes(v % 26 for v in numbers)
+    out = []
+    for a in range(26):
+        plain = base.translate(bytes((c - a) % 26 for c in range(26)) + bytes(230))
+        out.append(Candidate("Numbers as letters", f"A = {a}, B = {a + 1}, ... (mod 26)",
+                             codes_to_text(plain), fitness(plain)))
+    return _best(out)
+
+
 rail_fence_order = rail_order  # plaintext position of each ciphertext position
 
 
@@ -414,15 +670,16 @@ def attack_routes(codes, fitness, max_rails: int = 30) -> list:
     return out
 
 
-def attack_small_columnar(codes, fitness, max_width: int = 8) -> list:
+def attack_small_columnar(codes, fitness, max_width: int = 8, ngram_path=None) -> list:
     """Every column order of every width up to ``max_width`` (C brute force,
-    the same first-best order as tool 44), four layouts."""
+    the same first-best order as tool 44), four layouts. Orders are ranked with
+    ``ngram_path``'s model (default: the session language's)."""
     import native
     from native import perm as native_perm
     native.require()
     n = len(codes)
     out = []
-    model = load_ngram_scores(str(DEFAULT_NGRAM_PATH))
+    model = load_ngram_scores(str(ngram_path or default_ngram_path()))
     for width in range(2, min(max_width, n - 1) + 1):
         for mode in TRANSPOSITION_MODES:
             order = native_perm.best_order(codes_to_text(codes), width, mode, model)
@@ -496,9 +753,12 @@ def attack_autokey(codes, fitness, max_length) -> list:
     return out
 
 
-def attack_hill(codes) -> list:
+def attack_hill(codes, fitness) -> list:
     """2x2 and 3x3 Hill, ciphertext only (row-by-row attack, see hill.py),
-    for lengths that are a multiple of the block size."""
+    for lengths that are a multiple of the block size. hill.row_attack ranks
+    with the English model; each result is scored again with ``fitness`` so it
+    compares with the other candidates (with the English model the two are the
+    same value: both are the toolkit's fitness, cct_fitness in C)."""
     import hill
     out = []
     for size in (2, 3):
@@ -506,7 +766,7 @@ def attack_hill(codes) -> list:
             continue
         for result in hill.row_attack(codes_to_text(codes), size, top=2):
             out.append(Candidate(f"Hill {size}x{size}", f"key {result['key_rep']} {result['key_matrix']}",
-                                 result['plaintext'], result['fitness']))
+                                 result['plaintext'], fitness(text_to_codes(result['plaintext']))))
     return out
 
 
@@ -563,6 +823,12 @@ class Profile:
     pathways: list
     ruled_out: list
     instant: list = field(default_factory=list)
+    ngram_path: str = ""          # the model the profile was scored with
+    numbers: list | None = None   # number_positions of a symbol reading
+
+    @property
+    def language(self) -> str:
+        return self.refs['language']
 
 
 STRENGTH_ORDER = {"solved": 0, "strong": 1, "possible": 2, "long shot": 3}
@@ -572,48 +838,73 @@ def describe_position(value, reference: Reference) -> str:
     return f"{100 * reference.fraction_below(value):.0f}th percentile"
 
 
-def profile(raw: str, ngram_path: str = str(DEFAULT_NGRAM_PATH), max_period: int | None = None) -> Profile | None:
-    """Measure the ciphertext and derive ranked pathways. None if too short."""
-    prepared = prepare(raw)
+def profile(raw: str, ngram_path=None, max_period: int | None = None, reading: str = "auto") -> Profile | None:
+    """Measure the ciphertext and derive ranked pathways. None if too short.
+    ``ngram_path``: default the session language's model; ``reading``: see prepare."""
+    return profile_prepared(prepare(raw, reading), ngram_path, max_period)
+
+
+def profile_prepared(prepared: Prepared, ngram_path=None, max_period: int | None = None) -> Profile | None:
+    """profile() of a text prepare() has read. None if shorter than MIN_LETTERS symbols."""
     codes = prepared.codes
     n = len(codes)
     if n < MIN_LETTERS:
         return None
-    refs = references(n, ngram_path)
-    fitness = fitness_function(ngram_path)
+    ngram_path = str(ngram_path or default_ngram_path())
+    language = current_language()
+    refs = references(n, ngram_path, language=language)
+    numbers = number_positions(prepared.tokens) if prepared.kind == "symbols" else None
+    if prepared.alphabet_size > 26:
+        # Not letters: no statistic that counts 26 codes, and nothing for the C scoring.
+        stats = {'ioc': sy.index_of_coincidence(codes), 'distinct': prepared.alphabet_size}
+        result = Profile(prepared, n, stats, refs, [], [], [], {}, [], [], ngram_path=ngram_path, numbers=numbers)
+        result.pathways, result.ruled_out = derive_pathways(result)
+        return result
 
-    stats = {
-        'ioc': ioc(codes), 'chi': chi_squared(codes), 'adjacency': adjacency(codes),
-        'fitness': fitness(codes), 'fitness_reversed': fitness(codes[::-1]),
-        'distinct': len(set(codes)),
-        'missing': "".join(ALPHABET[c] for c in range(26) if c not in codes),
-        'aligned_doubles': sum(1 for i in range(0, n - 1, 2) if codes[i] == codes[i + 1]),
-        'doubles': sum(1 for a, b in zip(codes, codes[1:]) if a == b),
-    }
+    symbols = prepared.kind == "symbols"
+    stats = {'ioc': ioc(codes), 'adjacency': adjacency(codes), 'distinct': len(set(codes))}
+    if symbols:
+        # Relabelled symbols: letter frequencies and fitness would describe the relabelling.
+        stats.update(chi=None, fitness=None, fitness_reversed=None, missing="", aligned_doubles=0)
+    else:
+        fitness = _fitness(ngram_path)
+        stats.update(chi=chi_squared(codes, letter_frequencies(language)),
+                     fitness=fitness(codes), fitness_reversed=fitness(codes[::-1]),
+                     missing="".join(ALPHABET[c] for c in range(26) if c not in codes),
+                     aligned_doubles=sum(1 for i in range(0, n - 1, 2) if codes[i] == codes[i + 1]))
+    stats['friedman'] = friedman_estimate(stats['ioc'], language_ioc(language),
+                                          max(0.0385, 1 / stats['distinct']) if symbols else 0.0385)
     max_period = max_period or max(2, min(30, n // 6))
-    periods = periodicity(codes, max_period)
+    periods = periodicity(codes, max_period, language=language)
     candidates = likely_periods(periods)
 
-    english_fitness_low = refs['english_fitness'].quantile(LOW_Q)
+    # The 'english' flags compare with the session language's references.
+    random_high = refs['random_ioc'].quantile(HIGH_Q)
+    if symbols:
+        # Uniformly random symbols have an IoC of 1/K on average, above 1/26 for K < 26.
+        random_high = max(random_high, 1 / max(1, stats['distinct']))
     flags = {
-        'reads_english': max(stats['fitness'], stats['fitness_reversed']) >= english_fitness_low,
+        'reads_english': not symbols and (max(stats['fitness'], stats['fitness_reversed'])
+                                          >= refs['english_fitness'].quantile(LOW_Q)),
         'ioc_english': stats['ioc'] >= refs['english_ioc'].quantile(LOW_Q),
-        'ioc_random': stats['ioc'] <= refs['random_ioc'].quantile(HIGH_Q),
-        'letters_english': stats['chi'] <= refs['english_chi'].quantile(HIGH_Q),
+        'ioc_random': stats['ioc'] <= random_high,
+        'letters_english': not symbols and stats['chi'] <= refs['english_chi'].quantile(HIGH_Q),
         'order_english': stats['adjacency'] >= refs['english_adjacency'].quantile(LOW_Q),
         'order_scrambled': stats['adjacency'] <= refs['shuffled_adjacency'].quantile(HIGH_Q),
+        # Fewer distinct symbols than plaintext of this length uses: not one symbol per letter.
+        'few_symbols': symbols and stats['distinct'] < refs['english_distinct'].quantile(LOW_Q),
     }
-    # Letter counts kept (substitution and/or transposition): an English-like
-    # IoC, or letters that are English letters outright (no polyalphabetic key
-    # leaves English letter frequencies, even when the passage's own IoC is low).
-    # A passage can have an IoC a little below the references (whose 2nd
-    # percentile is the bar) and still be a substitution or transposition.
-    # Borderline: within 3 SD of the English mean, above random letters'
+    # Letter counts kept (substitution and/or transposition): a plaintext-like
+    # IoC, or letters that are plaintext letters outright (no polyalphabetic key
+    # leaves the language's letter frequencies, even when the passage's own IoC
+    # is low). A passage can have an IoC a little below the references (whose
+    # 2nd percentile is the bar) and still be a substitution or transposition.
+    # Borderline: within 3 SD of the plaintext mean, above random letters'
     # 98th percentile, and no period found. Then both branches are listed.
     english_ioc = refs['english_ioc']
     flags['ioc_borderline'] = (not flags['ioc_english'] and not flags['letters_english'] and not candidates
                                and stats['ioc'] >= english_ioc.mean - 3 * english_ioc.sd
-                               and stats['ioc'] > refs['random_ioc'].quantile(HIGH_Q))
+                               and stats['ioc'] > random_high)
     flags['counts_kept'] = flags['ioc_english'] or flags['letters_english'] or flags['ioc_borderline']
     # Short texts: the two adjacency ranges overlap; longer texts: a value can
     # fall between them. Either way, lean towards the nearer reference
@@ -622,19 +913,27 @@ def profile(raw: str, ngram_path: str = str(DEFAULT_NGRAM_PATH), max_period: int
     flags['order_leans_english'] = (
         (english_adj.mean - stats['adjacency']) / english_adj.sd
         < (stats['adjacency'] - shuffled_adj.mean) / shuffled_adj.sd)
-    result = Profile(prepared, n, stats, refs, periods, candidates, kasiski(codes), flags, [], [])
+    result = Profile(prepared, n, stats, refs, periods, candidates, kasiski(codes), flags, [], [],
+                     ngram_path=ngram_path, numbers=numbers)
     result.pathways, result.ruled_out = derive_pathways(result)
     return result
 
 
-def run_instant_attacks(result: Profile, ngram_path: str = str(DEFAULT_NGRAM_PATH)) -> list:
-    """Keyless and small-keyspace attacks that take seconds, chosen by the profile."""
+def run_instant_attacks(result: Profile, ngram_path=None) -> list:
+    """Keyless and small-keyspace attacks that take seconds, chosen by the profile.
+    ``ngram_path``: default the model the profile was scored with. A symbol
+    reading gets only the numbers-as-letters attack (when its numbers look like
+    alphabet positions): the others need letters in their alphabet order."""
+    ngram_path = str(ngram_path or result.ngram_path or default_ngram_path())
+    fitness = _fitness(ngram_path)
+    if result.prepared.kind == "symbols":
+        result.instant = attack_numbers(result.numbers, fitness) if result.numbers else []
+        return result.instant
     codes = result.prepared.codes
-    fitness = fitness_function(ngram_path)
     candidates = attack_affine(codes, fitness)
     if result.flags['counts_kept']:
         candidates += attack_routes(codes, fitness)
-        candidates += attack_small_columnar(codes, fitness)
+        candidates += attack_small_columnar(codes, fitness, ngram_path=ngram_path)
     if not result.flags['counts_kept'] or result.flags['ioc_borderline']:
         periods = result.period_candidates[:3] or list(range(2, len(result.periods) + 1))
         candidates += attack_periodic(codes, fitness, periods)
@@ -643,19 +942,22 @@ def run_instant_attacks(result: Profile, ngram_path: str = str(DEFAULT_NGRAM_PAT
             candidates += attack_quagmire(codes, fitness, result.period_candidates[0])
         if not result.period_candidates:
             candidates += attack_autokey(codes, fitness, max(1, min(12, len(codes) // 8)))
-            candidates += attack_hill(codes)
+            candidates += attack_hill(codes, fitness)
     candidates.sort(key=lambda c: -c.fitness)
     result.instant = candidates
     return candidates
 
 
 def judge(score: float, refs: dict) -> str:
-    """Where a decryption's fitness falls against English and shuffled text."""
+    """Where a decryption's fitness falls against the references' language and
+    shuffled text: 'reads as <Language>', 'partly <Language>' or 'not <Language>'
+    (compare with str.startswith('reads' / 'partly' / 'not'))."""
+    language = language_name(refs.get('language', 'english'))
     if score >= refs['english_fitness'].quantile(LOW_Q):
-        return "reads as English"
+        return f"reads as {language}"
     if score > refs['shuffled_fitness'].quantile(HIGH_Q):
-        return "partly English"
-    return "not English"
+        return f"partly {language}"
+    return f"not {language}"
 
 
 # ------------------------------------------------------------------ rules
@@ -664,21 +966,44 @@ def divisors(n: int, low: int = 2, high: int = 30) -> list:
     return [d for d in range(low, min(high, n - 1) + 1) if n % d == 0]
 
 
-def derive_pathways(p: Profile):
+def _ioc_line(p: Profile, lang: str) -> str:
     s, r, f, n = p.stats, p.refs, p.flags, p.length
-    pathways, ruled_out = [], []
     english_ioc = r['english_ioc']
-    ioc_line = (f"IoC {s['ioc']:.4f}: {describe_position(s['ioc'], english_ioc)} of {n}-letter English "
-                f"(2nd-98th: {english_ioc.quantile(LOW_Q):.4f}-{english_ioc.quantile(HIGH_Q):.4f}); "
-                f"random letters reach {r['random_ioc'].quantile(HIGH_Q):.4f} (98th)."
-                + (" Slightly below the English range but within 3 SD of its mean, and no period was found, so "
-                   "both a substitution/transposition and a polyalphabetic key are kept open."
-                   if f['ioc_borderline'] else ""))
-    chi_line = (f"Chi-squared vs English letters {s['chi']:.0f}: English samples reach "
+    uniform = (f" uniformly random symbols give 1/{s['distinct']} = {1 / s['distinct']:.4f} on average;"
+               if p.prepared.kind == "symbols" else "")
+    return (f"IoC {s['ioc']:.4f}: {describe_position(s['ioc'], english_ioc)} of {n}-letter {lang} "
+            f"(2nd-98th: {english_ioc.quantile(LOW_Q):.4f}-{english_ioc.quantile(HIGH_Q):.4f});{uniform} "
+            f"random letters reach {r['random_ioc'].quantile(HIGH_Q):.4f} (98th)."
+            + (f" Slightly below the {lang} range but within 3 SD of its mean, and no period was found, so "
+               "both a substitution/transposition and a polyalphabetic key are kept open."
+               if f['ioc_borderline'] else ""))
+
+
+def _adjacency_line(p: Profile, lang: str) -> str:
+    s, r = p.stats, p.refs
+    return (f"Adjacent-pair structure {s['adjacency']:.2f}: {lang} in order 2nd percentile "
+            f"{r['english_adjacency'].quantile(LOW_Q):.2f}, shuffled {lang} 98th "
+            f"{r['shuffled_adjacency'].quantile(HIGH_Q):.2f}.")
+
+
+def _period_evidence(p: Profile, period: int, lang: str) -> str:
+    row, others = p.periods[period - 1], p.period_candidates[1:6]
+    return (f"Every {ordinal(period)} letter has IoC {row['ioc']:.4f}: above chance (shuffled copies reach "
+            f"{row['chance_high']:.4f}) and {lang}-like ({lang} split the same way: 2nd percentile "
+            f"{row['english_low']:.4f}). Other periods passing: {', '.join(map(str, others)) or 'none'} "
+            f"(multiples of the key length also pass).")
+
+
+def derive_pathways(p: Profile):
+    if p.prepared.kind == "symbols":
+        return _symbol_pathways(p)
+    s, r, f, n = p.stats, p.refs, p.flags, p.length
+    lang = language_name(r['language'])
+    pathways, ruled_out = [], []
+    ioc_line = _ioc_line(p, lang)
+    chi_line = (f"Chi-squared vs {lang} letters {s['chi']:.0f}: {lang} samples reach "
                 f"{r['english_chi'].quantile(HIGH_Q):.0f} (98th percentile).")
-    adjacency_line = (f"Adjacent-pair structure {s['adjacency']:.2f}: English in order 2nd percentile "
-                      f"{r['english_adjacency'].quantile(LOW_Q):.2f}, shuffled English 98th "
-                      f"{r['shuffled_adjacency'].quantile(HIGH_Q):.2f}.")
+    adjacency_line = _adjacency_line(p, lang)
     widths = divisors(n) or list(range(2, 13))
     width_hint = (f"widths that fill a complete rectangle ({', '.join(map(str, divisors(n)[:8]))}) first, then 2-20"
                   if divisors(n) else "widths 2-20 (the length is prime, so no width gives a full rectangle)")
@@ -688,7 +1013,7 @@ def derive_pathways(p: Profile):
         pathways.append(Pathway(
             "Not enciphered (or only reversed)", "solved",
             [f"Read {which}, the text scores {max(s['fitness'], s['fitness_reversed']):.1f}; "
-             f"English samples of this length score at least {r['english_fitness'].quantile(LOW_Q):.1f} "
+             f"{lang} samples of this length score at least {r['english_fitness'].quantile(LOW_Q):.1f} "
              f"(2nd percentile)."],
             [("text_formatter", "Text Formatter, to clean or reverse it")]))
 
@@ -696,12 +1021,12 @@ def derive_pathways(p: Profile):
     if f['counts_kept']:
         if f['letters_english']:
             strength = "possible" if f['order_english'] else "strong"
-            evidence = [ioc_line, chi_line + " The letters themselves are English, only their order is changed.",
-                        adjacency_line + (" Adjacent pairs look like English, so the order is only partly changed "
+            evidence = [ioc_line, chi_line + f" The letters themselves are {lang}, only their order is changed.",
+                        adjacency_line + (f" Adjacent pairs look like {lang}, so the order is only partly changed "
                                           "(rail fence, route, or short blocks)." if f['order_english'] else
                                           " Adjacent letters are as independent as shuffled text.")]
             pathways.append(Pathway(
-                "Transposition only (letters English, order scrambled)", strength, evidence,
+                f"Transposition only (letters {lang}, order scrambled)", strength, evidence,
                 [("rail_fence", "Rail Fence: every rail count"), ("Scytale", "Scytale: every grid width"),
                  ("permutation_solver", f"Column-Order Solver: brute force to width 9, annealing above; try {width_hint}"),
                  ("permutation_solver", "Column-Order Solver: annealing for wider keys"),
@@ -714,11 +1039,11 @@ def derive_pathways(p: Profile):
             ordered_only = f['order_english'] and not f['order_scrambled']
             scrambled_only = f['order_scrambled'] and not f['order_english']
             unclear_note = (" The value is not clearly in one range (at this length the ranges overlap or leave a gap); "
-                            f"it is nearer to {'English in order' if f['order_leans_english'] else 'shuffled English'}.")
+                            f"it is nearer to {f'{lang} in order' if f['order_leans_english'] else f'shuffled {lang}'}.")
             substitution = Pathway(
                 "Simple substitution (monoalphabetic)", "strong" if ordered_only else "possible",
-                [ioc_line, chi_line + " The letters are not English letters, but their frequencies have "
-                 "English's shape.", adjacency_line + (" Adjacent pairs still have English structure, so "
+                [ioc_line, chi_line + f" The letters are not {lang} letters, but their frequencies have "
+                 f"{lang}'s shape.", adjacency_line + (f" Adjacent pairs still have {lang} structure, so "
                                                      "no transposition." if ordered_only else unclear_note)],
                 [("caesar", "Caesar, every shift"), ("affine", "Affine, every key"),
                  ("simulated_annealing", "Substitution Solver (the general attack)")]
@@ -740,20 +1065,15 @@ def derive_pathways(p: Profile):
                 pathways += [substitution, combined] if f['order_leans_english'] else [combined, substitution]
         if not f['ioc_borderline']:
             ruled_out.append(("Periodic, autokey and running-key ciphers",
-                              "they flatten letter frequencies, and the IoC is English-like."))
+                              f"they flatten letter frequencies, and the IoC is {lang}-like."))
     if not f['counts_kept'] or f['ioc_borderline']:
         # ---------------- flattened frequencies
         periods = p.period_candidates
         if periods:
             period = periods[0]
-            row = p.periods[period - 1]
             pathways.append(Pathway(
                 f"Periodic polyalphabetic, key length {period}", "strong",
-                [ioc_line,
-                 f"Every {ordinal(period)} letter has IoC {row['ioc']:.4f}: above chance (shuffled copies reach "
-                 f"{row['chance_high']:.4f}) and English-like (English split the same way: 2nd percentile "
-                 f"{row['english_low']:.4f}). Other periods passing: {', '.join(map(str, periods[1:6])) or 'none'} "
-                 f"(multiples of the key length also pass)."]
+                [ioc_line, _period_evidence(p, period, lang)]
                 + ([f"Kasiski: distances between repeats share the factors "
                     f"{', '.join(f'{k} ({v}x)' for k, v in p.kasiski[:4])}."] if p.kasiski else []),
                 [("vigenere_auto_solver", f"Vigenere Auto-Solver (key length {period})"),
@@ -770,8 +1090,8 @@ def derive_pathways(p: Profile):
                             widths=widths[:6], periods=[period])]))
         else:
             ruled_out.append((f"Periodic key of length 2-{len(p.periods)} on its own",
-                              "no period gives columns that are both above chance and English-like."))
-        friedman = friedman_estimate(s['ioc'])
+                              f"no period gives columns that are both above chance and {lang}-like."))
+        friedman = s['friedman']
         aperiodic = [ioc_line + " Letter frequencies are flattened, as by a polyalphabetic key.",
                      "Friedman estimate of the key length: "
                      + (f"{friedman:.1f}" if friedman else "unbounded (IoC at or below random)")
@@ -791,39 +1111,148 @@ def derive_pathways(p: Profile):
             [AttackPlan("Vigenere, then transposition, joint annealing", ("periodic", "trans"), 1_500_000, 2,
                         widths=widths[:3], periods=periods[:1] or [5, 7])]))
 
-    # ---------------- structure: digraphic and fractionating ciphers
-    even = n % 2 == 0
-    if s['distinct'] <= 25 and even and s['aligned_doubles'] == 0:
+    # ---------------- structure: digraphic and fractionating ciphers (rules
+    # about the letters themselves: only for the text's own letters, not for
+    # regrouped symbols relabelled in order of appearance)
+    if p.prepared.kind == "letters":
+        even = n % 2 == 0
+        if s['distinct'] <= 25 and even and s['aligned_doubles'] == 0:
+            pathways.append(Pathway(
+                "Digraphic 5x5 square (Playfair, Two-/Four-square)", "possible",
+                [f"{s['distinct']} distinct letters (missing: {s['missing']}), even length, and no letter pair at "
+                 f"positions 1-2, 3-4, ... is a doubled letter, which a Playfair never outputs."
+                 + (" J missing is typical of a 5x5 square." if "J" in s['missing'] else "")],
+                [("playfair", "Playfair: mode A anneals the square (no key needed)"), ("four_square", "Four-Square: annealing")],
+                [AttackPlan("Playfair square, annealing (several runs in parallel)", ("playfair",), 1_000_000, 8)]))
+        else:
+            reasons = []
+            if s['distinct'] > 25:
+                reasons.append("all 26 letters occur (a 5x5 square has 25)")
+            if not even:
+                reasons.append(f"odd length {n} (digraphs need pairs)")
+            if s['aligned_doubles']:
+                reasons.append(f"{s['aligned_doubles']} doubled letter pair(s) at positions 1-2, 3-4, ... (Playfair never outputs one)")
+            ruled_out.append(("Playfair applied directly", "; ".join(reasons) + "."))
+        if s['distinct'] <= 25 and not f['counts_kept']:
+            pathways.append(Pathway(
+                "Bifid (Polybius fractionation)", "long shot",
+                [f"{s['distinct']} distinct letters fit a 5x5 square, and fractionation flattens frequencies."],
+                [("fractionation_solver", "Bifid / Trifid Solver: anneal the square for each period")]))
+        hill_sizes = [m for m in (2, 3, 4) if n % m == 0]
+        if hill_sizes and not f['counts_kept']:
+            pathways.append(Pathway(
+                "Hill cipher", "long shot",
+                [f"The length {n} is a multiple of {', '.join(map(str, hill_sizes))}, the block sizes a Hill matrix of "
+                 f"that size needs."],
+                [("hill", "Hill: ciphertext-only 2x2/3x3 attack, or known plaintext")]))
+        elif not hill_sizes:
+            ruled_out.append(("Hill cipher with 2x2, 3x3 or 4x4 blocks", f"the length {n} is not a multiple of 2, 3 or 4."))
+
+    pathways.sort(key=lambda pathway: STRENGTH_ORDER[pathway.strength])
+    return pathways, ruled_out
+
+
+def _symbol_pathways(p: Profile):
+    """Pathways for a symbol reading: from the statistics a substitution does
+    not change (IoC, adjacent pairs, periodicity) for at most 26 symbols, from
+    the symbol count above that. Tools listed are ones that read symbols, or
+    take the relabelled letters the analyzer shows."""
+    s, r, f, n = p.stats, p.refs, p.flags, p.length
+    lang = language_name(r['language'])
+    k = p.prepared.alphabet_size
+    pathways, ruled_out = [], []
+    relabelled = "Two-Layer Solver, on the relabelled letters (the analyzer shows them when it opens a tool)"
+
+    if k > 26:
+        english_ioc = r['english_ioc']
         pathways.append(Pathway(
-            "Digraphic 5x5 square (Playfair, Two-/Four-square)", "possible",
-            [f"{s['distinct']} distinct letters (missing: {s['missing']}), even length, and no letter pair at "
-             f"positions 1-2, 3-4, ... is a doubled letter, which a Playfair never outputs."
-             + (" J missing is typical of a 5x5 square." if "J" in s['missing'] else "")],
-            [("playfair", "Playfair: mode A anneals the square (no key needed)"), ("four_square", "Four-Square: annealing")],
-            [AttackPlan("Playfair square, annealing (several runs in parallel)", ("playfair",), 1_000_000, 8)]))
+            "Homophonic substitution (several symbols per letter), or a code", "strong",
+            [f"{k} distinct symbols, more than the 26 letters: a substitution of the letters must give some "
+             f"letters several symbols (homophonic), or the symbols are code groups.",
+             f"IoC over the symbols {s['ioc']:.4f}; uniformly random symbols give 1/{k} = {1 / k:.4f} on average, "
+             f"{n}-letter {lang} {english_ioc.quantile(LOW_Q):.4f}-{english_ioc.quantile(HIGH_Q):.4f} (2nd-98th "
+             f"percentile). A simple substitution keeps the plaintext's IoC; a homophonic key lowers it towards "
+             f"1/K, the more so the more evenly the symbols of one letter are used."],
+            [("simulated_annealing", "Substitution Solver: homophonic key (reads the symbols directly)")]))
+        ruled_out.append(("Ciphers whose output is the 26 letters (simple substitution of the letters, "
+                          "transposition, Vigenere family, Playfair, Hill)", f"the text has {k} distinct symbols."))
+    elif f['few_symbols']:
+        fewest = r['english_distinct'].quantile(LOW_Q)
+        pathways.append(Pathway(
+            "Groups of symbols stand for letters (fractionation), or a code", "strong",
+            [f"{k} distinct symbols, while 98% of {n}-letter {lang} passages use {fewest:.0f} or more distinct "
+             f"letters: one symbol per letter is unlikely to have written this text. Polybius-type ciphers "
+             f"(Polybius square, ADFGX, Baconian) write each letter as a group of symbols."],
+            [("polybius", "Polybius Square: coordinates back to letters")]))
+        ruled_out.append(("Simple substitution with one symbol per letter",
+                          f"{k} distinct symbols; 98% of {n}-letter {lang} passages use {fewest:.0f} or more "
+                          f"distinct letters."))
     else:
-        reasons = []
-        if s['distinct'] > 25:
-            reasons.append("all 26 letters occur (a 5x5 square has 25)")
-        if not even:
-            reasons.append(f"odd length {n} (digraphs need pairs)")
-        if s['aligned_doubles']:
-            reasons.append(f"{s['aligned_doubles']} doubled letter pair(s) at positions 1-2, 3-4, ... (Playfair never outputs one)")
-        ruled_out.append(("Playfair applied directly", "; ".join(reasons) + "."))
-    if s['distinct'] <= 25 and not f['counts_kept']:
+        ioc_line = _ioc_line(p, lang)
+        adjacency_line = _adjacency_line(p, lang)
+        widths = divisors(n) or list(range(2, 13))
+        if f['counts_kept']:
+            ordered_only = f['order_english'] and not f['order_scrambled']
+            scrambled_only = f['order_scrambled'] and not f['order_english']
+            unclear_note = (" The value is not clearly in one range (at this length the ranges overlap or leave a gap); "
+                            f"it is nearer to {f'{lang} in order' if f['order_leans_english'] else f'shuffled {lang}'}.")
+            substitution = Pathway(
+                "Simple substitution: each symbol stands for one letter", "strong" if ordered_only else "possible",
+                [ioc_line, adjacency_line + (f" Adjacent pairs still have {lang} structure, so no transposition."
+                                             if ordered_only else unclear_note)],
+                [("simulated_annealing", "Substitution Solver: reads the symbols directly (simple key)")],
+                [AttackPlan("Simple substitution", ("sub",), 600_000, 6)])
+            combined = Pathway(
+                "Substitution + transposition", "strong" if scrambled_only else "possible",
+                [ioc_line, adjacency_line + (" Adjacent symbols are as independent as shuffled text: "
+                                             "a transposition is present." if scrambled_only else unclear_note)]
+                + ([f"At {n} symbols this is hard: the Two-Layer Solver was measured on 300-600 letters."]
+                   if n < 250 else []),
+                [("two_layer", f"{relabelled}, combination 1")],
+                [AttackPlan("Substitution + transposition, joint annealing", ("sub", "trans"), 1_500_000, 2,
+                            widths=widths[:6])])
+            if ordered_only:
+                pathways.append(substitution)
+            elif scrambled_only:
+                pathways.append(combined)
+            else:
+                pathways += [substitution, combined] if f['order_leans_english'] else [combined, substitution]
+            if not f['ioc_borderline']:
+                ruled_out.append(("Periodic, autokey and running-key ciphers",
+                                  f"they flatten frequencies, and the IoC is {lang}-like."))
+        if not f['counts_kept'] or f['ioc_borderline']:
+            periods = p.period_candidates
+            if periods:
+                period = periods[0]
+                pathways.append(Pathway(
+                    f"Periodic key, then the symbols stand for letters (key length {period})", "strong",
+                    [ioc_line, _period_evidence(p, period, lang)],
+                    [("two_layer", f"{relabelled}, combination 5 (Vigenere-family, then substitution), "
+                                   f"period {period}")],
+                    [AttackPlan("Vigenere key, then the symbols as a substitution", ("periodic", "sub"),
+                                1_500_000, 2, periods=[period]),
+                     AttackPlan("Beaufort key, then the symbols as a substitution", ("periodic", "sub"),
+                                1_500_000, 2, periods=[period], variant="beaufort")]))
+            else:
+                ruled_out.append((f"Periodic key of length 2-{len(p.periods)} on its own",
+                                  f"no period gives columns that are both above chance and {lang}-like."))
+            pathways.append(Pathway(
+                "Homophonic substitution, or a polyalphabetic key on the symbols",
+                "long shot" if periods else "possible",
+                [ioc_line + " Symbol frequencies are flattened: a homophonic key (several symbols for a frequent "
+                 "letter) or a polyalphabetic key does that."],
+                [("simulated_annealing", "Substitution Solver: homophonic key")]))
+
+    if p.numbers is not None:
+        small = sum(1 for v in p.numbers if v <= 30)
         pathways.append(Pathway(
-            "Bifid (Polybius fractionation)", "long shot",
-            [f"{s['distinct']} distinct letters fit a 5x5 square, and fractionation flattens frequencies."],
-            [("fractionation_solver", "Bifid / Trifid Solver: anneal the square for each period")]))
-    hill_sizes = [m for m in (2, 3, 4) if n % m == 0]
-    if hill_sizes and not f['counts_kept']:
-        pathways.append(Pathway(
-            "Hill cipher", "long shot",
-            [f"The length {n} is a multiple of {', '.join(map(str, hill_sizes))}, the block sizes a Hill matrix of "
-             f"that size needs."],
-            [("hill", "Hill: ciphertext-only 2x2/3x3 attack, or known plaintext")]))
-    elif not hill_sizes:
-        ruled_out.append(("Hill cipher with 2x2, 3x3 or 4x4 blocks", f"the length {n} is not a multiple of 2, 3 or 4."))
+            "Numbers stand for letters (alphabet positions, possibly shifted)",
+            "strong" if k <= 26 and f.get('counts_kept') and not f.get('few_symbols') else "possible",
+            [f"The text reads as {len(p.numbers)} numbers, {100 * small / len(p.numbers):.0f}% of them 30 or less: "
+             f"alphabet positions (A = 1 ... Z = 26, or A = 0) give such numbers, possibly shifted. Every offset "
+             f"is tried in the instant attacks."],
+            [("caesar", "Caesar: the numbers as alphabet positions, every shift"),
+             ("simulated_annealing", "Substitution Solver: each number as one symbol, for numbers in any order")]))
 
     pathways.sort(key=lambda pathway: STRENGTH_ORDER[pathway.strength])
     return pathways, ruled_out

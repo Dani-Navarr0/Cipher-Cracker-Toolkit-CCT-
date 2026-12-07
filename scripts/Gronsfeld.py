@@ -1,79 +1,17 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import os
-from typing import List, Dict
-from functools import lru_cache
-from collections import Counter
+from typing import Dict
 import compute
 from annealing import Schedule
+from attack_support import highlight_phrases
 from periodic_solver import CANNOT_START, MAX_ALPHABET, solve_periodic
 from native import periodic_engine
-from ngram_scoring import DEFAULT_NGRAM_PATH, DEFAULT_NGRAM_SIZE, load_ngram_scores, resolve_ngram_path
+from ngram_scoring import DEFAULT_NGRAM_SIZE, default_ngram_path, load_ngram_scores, select_ngram_path
+from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
+from utils import utils   # utils.calculate_ioc is the toolkit's text IoC
 
-# --- DUMMY UTILS CLASS ---
-class DummyUtils:
-    def calculate_ioc(self, text: str) -> float:
-        text = text.upper()
-        text = ''.join(filter(str.isalpha, text))
-        n = len(text)
-        if n < 2: return 0.0
-        freqs = Counter(text)
-        numerator = sum(count * (count - 1) for count in freqs.values())
-        denominator = n * (n - 1)
-        return numerator / denominator if denominator > 0 else 0.0
 
-    def save_results_to_file(self, results: List[Dict], filename: str):
-        try:
-            with open(filename, 'w', encoding='utf-8') as f:
-                f.write("Gronsfeld Cipher Brute-Force Results\n")
-                f.write("=====================================\n\n")
-                for result in results:
-                    f.write(f"Key: {result['key']}\n")
-                    f.write(f"IoC Score: {result.get('ioc', 0):.4f}\n")
-                    f.write(f"Fitness Score: {result.get('score', 0):.2f}\n")
-                    if result.get('matched_phrases'):
-                        f.write(f"Matched Phrases: {', '.join(result['matched_phrases'])}\n")
-                    f.write(f"Decrypted: {result.get('decrypted', result.get('text', ''))}\n")
-                    f.write("-" * 20 + "\n")
-            print(f"{GREEN}Results successfully saved to {filename}{RESET}")
-        except IOError as e:
-            print(f"{RED}Error saving file: {e}{RESET}")
-
-    def analyze_frequency_vg(self, text: str):
-        print("\n--- Frequency Analysis ---")
-        text = ''.join(filter(str.isalpha, text.upper()))
-        total = len(text)
-        if total == 0:
-            print("No alphabetic characters to analyze.")
-            return
-        freqs = Counter(text)
-        sorted_freqs = sorted(freqs.items(), key=lambda item: item[1], reverse=True)
-        print("Character Frequencies:")
-        for char, count in sorted_freqs:
-            percentage = (count / total) * 100
-            print(f"{char}: {count:<4} ({percentage:.2f}%)")
-        print("-" * 25)
-
-utils = DummyUtils()
-
-# --- COLOR CODES AND PATHS ---
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
-
-data_dir = os.path.join(os.path.dirname(__file__), "data")
-ngram_path = DEFAULT_NGRAM_PATH
-
-# --- SCORING FUNCTIONS ---
-@lru_cache(maxsize=None)
-def load_ngram_frequencies(file_path: str) -> Dict[str, float]:
-    return load_ngram_scores(file_path)
 
 # --- GRONSFELD CORE FUNCTIONS ---
-def highlight_phrases(text: str, phrases: list) -> str:
-    highlighted_text = text.lower()
-    for phrase in phrases:
-        phrase_lower = phrase.lower()
-        highlighted_text = highlighted_text.replace(phrase_lower, f"{RED}{phrase_lower}{RESET}")
-    return highlighted_text
-
 def gronsfeld_decrypt(ciphertext: str, key: str, alphabet: str) -> str:
     decrypted_text = []
     key_length = len(key)
@@ -188,7 +126,7 @@ def run_exhaustive_attack(ciphertext: str, alphabet: str, expected_freqs: Dict):
         print(f"\n{YELLOW}--- TOP 10 RANKED SOLUTIONS ---{RESET}")
         for i, result in enumerate(results[:10]):
             phrase_marker = f" {GREEN}({len(result['matched_phrases'])} words matched){RESET}" if result['matched_phrases'] else ""
-            highlighted = highlight_phrases(result['decrypted'], result['matched_phrases'])
+            highlighted = highlight_phrases(result['decrypted'], result['matched_phrases'], ignore_spaces=False)
             print(f"{GREY}-{'':-^50}{RESET}")
             print(f"Rank #{i+1}: Key: {YELLOW}{result['key']}{RESET}{phrase_marker}")
             print(f"Scores: N-gram: {YELLOW}{result['score']:.2f}{RESET} | IoC: {YELLOW}{result['ioc']:.4f}{RESET}")
@@ -199,6 +137,8 @@ def run_exhaustive_attack(ciphertext: str, alphabet: str, expected_freqs: Dict):
 # --- SIMULATED ANNEALING ATTACK ---
 def run_simulated_annealing_attack(ciphertext: str, alphabet: str, config: Dict):
     """Anneal the numeric key with the shared engine (geometric 20 -> 0.1).
+    The model is config['ngram_path'] if given, else the session language's
+    default model of config['ngram_size'] n-grams (ngram_scoring.default_ngram_path).
 
     The previous loop started at temperature 1000 on a 0-255 cost scale, so
     most of its iterations were a random walk.
@@ -207,9 +147,9 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet: str, config: Dict)
     iterations = config.get('iterations', 200000)
     restarts = config.get('restarts', 5)
     scoring_mode = config.get('scoring_mode', '3')
-    ngram_size = config.get('ngram_size', DEFAULT_NGRAM_SIZE)
     ioc_range = (config.get('min_ioc', 0.060), config.get('max_ioc', 0.070))
-    model = load_ngram_frequencies(resolve_ngram_path(ngram_size))
+    model = load_ngram_scores(config.get('ngram_path')
+                              or default_ngram_path(config.get('ngram_size', DEFAULT_NGRAM_SIZE)))
 
     label = 'Combined' if scoring_mode == '3' else 'IoC' if scoring_mode == '2' else 'N-Gram'
     print(f"\n{BLUE}--- Simulated Annealing Engine ({label} Scoring, {restarts} restarts x {iterations:,} steps) ---{RESET}")
@@ -252,7 +192,7 @@ def run():
     ciphertext = input("\nEnter the ciphertext: ").upper()
     alphabet = input(f"Enter custom alphabet (default: {RED}A-Z{RESET}): ").upper() or "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     
-    expected_freqs = load_ngram_frequencies(ngram_path)
+    expected_freqs = load_ngram_scores(default_ngram_path())   # the session language's default model
 
     while True:
         print(f"\n{GREY}{'-'*50}{RESET}")
@@ -278,9 +218,9 @@ def run():
             config['scoring_mode'] = input(">> ").strip() or '3'
             
             if config['scoring_mode'] in ['1', '3']:
-                ng = input(f"Choose n-gram size (2-6, default {YELLOW}{DEFAULT_NGRAM_SIZE}{RESET}): ")
-                config['ngram_size'] = int(ng) if ng else DEFAULT_NGRAM_SIZE
-                
+                # English sizes 2-6 keep their numbers; other languages and model files are numbered from 7.
+                config['ngram_path'] = select_ngram_path(DEFAULT_NGRAM_SIZE)
+
             if config['scoring_mode'] in ['2', '3']:
                 config['min_ioc'] = float(input(f"Enter target MIN IoC (default {YELLOW}0.060{RESET}): ") or 0.060)
                 config['max_ioc'] = float(input(f"Enter target MAX IoC (default {YELLOW}0.070{RESET}): ") or 0.070)

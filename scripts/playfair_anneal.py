@@ -98,10 +98,9 @@ def solve(ciphertext: str, ngram_model, iterations: int = 1_000_000, seed=None, 
 
 def attack_interactive(ciphertext: str, default_steps: int = 1_000_000, default_runs: int = 8):
     """Several independent runs in parallel; reports agreement and a verdict."""
-    import os
     import time
     from concurrent.futures import ProcessPoolExecutor, as_completed
-    from ngram_scoring import DEFAULT_NGRAM_PATH, load_ngram_scores
+    from ngram_scoring import default_ngram_path, load_ngram_scores
     from theme import CYAN, GREEN, GREY, RED, RESET, YELLOW
     import cipher_profile as cp
 
@@ -109,8 +108,8 @@ def attack_interactive(ciphertext: str, default_steps: int = 1_000_000, default_
     if len(cipher) < 40:
         print(f"{RED}Need at least 40 letters; Playfair keys are rarely recoverable from short texts.{RESET}")
         return None
-    letters = ciphertext.upper()
-    if sum(ch.isalpha() for ch in letters) % 2:
+    # the square's letters (J read as I), the ones prepare() keeps
+    if sum(ch in SQUARE_ALPHABET for ch in ciphertext.upper().replace("J", "I")) % 2:
         print(f"{YELLOW}Odd number of letters: a Playfair ciphertext always has an even length; the last letter "
               f"is ignored.{RESET}")
 
@@ -125,7 +124,8 @@ def attack_interactive(ciphertext: str, default_steps: int = 1_000_000, default_
     import native
     from native import digraphic
     native.require()
-    model = load_ngram_scores()
+    model_path = default_ngram_path()
+    model = load_ngram_scores(model_path)
     trial = 20_000
     started = time.perf_counter()
     digraphic.anneal(_cipher(cipher, model), [random.sample(range(25), 25)], trial, 8.0, polish_rounds=0)
@@ -136,7 +136,7 @@ def attack_interactive(ciphertext: str, default_steps: int = 1_000_000, default_
           f"found the key; failed runs stall at about half the fitness, so more runs raise the chance.{RESET}")
     if input("Start? ([Y]/n): ").strip().lower() == "n":
         return None
-    jobs = [{'ciphertext': ciphertext, 'ngram_path': str(DEFAULT_NGRAM_PATH), 'iterations': steps,
+    jobs = [{'ciphertext': ciphertext, 'ngram_path': str(model_path), 'iterations': steps,
              'seed': random.randrange(2 ** 32)} for _ in range(runs)]
     results = []
     try:
@@ -156,13 +156,13 @@ def attack_interactive(ciphertext: str, default_steps: int = 1_000_000, default_
     agreeing = sum(1 for result in results if result[2] == best[2])
     refs = cp.references(len(cipher)) if len(cipher) >= cp.MIN_LETTERS else None
     verdict = cp.judge(best[0], refs) if refs else ""
-    colour = GREEN if verdict == "reads as English" else YELLOW
+    colour = GREEN if verdict.startswith("reads") else YELLOW
     print(f"Best square {CYAN}{best[1]}{RESET} (rows: {' '.join(best[1][i:i + 5] for i in range(0, 25, 5))})")
     print(f"Fitness {best[0]:.1f} {colour}[{verdict}]{RESET} | runs reaching this plaintext: {agreeing}/{len(results)}")
     print(f"{GREEN}{best[2]}{RESET}")
     print(f"{GREY}Squares that differ by moving rows or columns round decrypt the same way, so the square shown "
           f"may be a rotation of the one used. X between doubled letters and at the end is Playfair padding.{RESET}")
-    if verdict != "reads as English":
+    if not verdict.startswith("reads"):
         print(f"{YELLOW}Not solved: try more runs or steps.{RESET}")
     return results
 

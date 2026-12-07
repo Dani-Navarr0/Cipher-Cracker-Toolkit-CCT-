@@ -1,30 +1,13 @@
-import os
-
 # ANSI color codes for terminal output
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
+from theme import RED, GREEN, YELLOW, CYAN, GREY, RESET, banner
 
 DEFAULT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 def generate_keyword_alphabet(keyword: str, base_alphabet: str = DEFAULT_ALPHABET) -> str:
-    """Generates a keyed alphabet by deduplicating a keyword and appending the remaining alphabet."""
-    # Filter for alphabetic characters only and convert to uppercase
-    keyword = "".join(filter(str.isalpha, keyword.upper()))
-    
-    custom_alphabet = []
-    seen = set()
-    
-    # 1. Add deduplicated letters from the keyword
-    for char in keyword:
-        if char not in seen:
-            seen.add(char)
-            custom_alphabet.append(char)
-            
-    # 2. Append remaining letters from the base alphabet
-    for char in base_alphabet:
-        if char not in seen:
-            custom_alphabet.append(char)
-            
-    return "".join(custom_alphabet)
+    """Keyed alphabet: the keyword's letters in upper case (repeats and characters
+    outside ``base_alphabet`` dropped), then the rest of ``base_alphabet``."""
+    seen = dict.fromkeys(char for char in keyword.upper() if char in base_alphabet)
+    return "".join(seen) + "".join(char for char in base_alphabet if char not in seen)
 
 def run():
     banner("Keyword Alphabet Generator", "Build mixed alphabets from a keyword")

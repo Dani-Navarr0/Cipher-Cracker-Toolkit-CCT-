@@ -18,24 +18,31 @@ KEYWORD_EXAMPLE = "ZEBRAS"
 
 
 def keyed_alphabet(keyword):
-    seen = []
-    for ch in keyword.upper() + crib.ALPHABET:
-        if ch.isalpha() and ch not in seen:
-            seen.append(ch)
-    return "".join(seen)
+    """The keyword's letters A-Z (repeats and any other character dropped), then
+    the rest of A-Z: always a permutation of the 26 letters."""
+    letters = dict.fromkeys(ch for ch in keyword.upper() if ch in crib.ALPHABET)
+    return "".join(letters) + "".join(ch for ch in crib.ALPHABET if ch not in letters)
 
 
 def parse_known(text):
-    """'WORD@12, OTHER@40' (1-indexed positions) -> sorted [(0-indexed position, letter)]."""
+    """'WORD@12, OTHER@40' (1-indexed positions, counted in the letters A-Z of
+    the ciphertext) -> sorted [(0-indexed position, letter)]. A character that
+    is not a letter ('?', '.', a digit) stands for an unknown letter and only
+    advances the position; a letter outside A-Z (an accented letter) raises
+    ValueError, since the search works on A-Z."""
     known = {}
     for item in text.split(","):
-        item = item.strip().upper()
+        item = item.strip()
         if not item:
             continue
         word, _, position = item.partition("@")
         start = int(position) - 1
-        for offset, letter in enumerate(word):
-            if not letter.isalpha():
+        for offset, char in enumerate(word):
+            letter = char.upper()
+            if not ("A" <= letter <= "Z" and len(letter) == 1):
+                if char.isalpha():
+                    raise ValueError(f"'{char}' is not a letter A-Z: write the known plaintext in A-Z "
+                                     f"(accents removed)")
                 continue
             if known.get(start + offset, letter) != letter:
                 raise ValueError(f"two different letters at position {start + offset + 1}")
@@ -102,6 +109,12 @@ def run():
     engine = "GPU" if gpu.enabled() else ("C" if native.available() else "not built")
     print(f"{GREY}Engine: {engine} (menu 91 builds the C engines and enables the GPU){RESET}")
     ciphertext = input("Ciphertext: ").strip()
+    from ngram_scoring import text_to_codes
+    letters = len(text_to_codes(ciphertext))
+    others = sum(1 for ch in ciphertext if not ch.isspace()) - letters
+    if others:
+        print(f"{GREY}Using the {letters} letters A-Z of the ciphertext ({others} other characters removed); "
+              f"known plaintext positions count these letters.{RESET}")
     known_text = input("Known plaintext as WORD@position, comma-separated (1-indexed), e.g. ATTACK@12: ")
     try:
         known = parse_known(known_text)

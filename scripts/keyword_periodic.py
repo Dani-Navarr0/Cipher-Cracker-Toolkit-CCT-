@@ -10,20 +10,22 @@ the alphabet in order (KRYPTOS -> KRYPTOSABCDEFGHIJLMNQUVWXZ, as on Kryptos).
     Quagmire III: PA = CA = keyword alphabet (Kryptos K1/K2)
     (Beaufort-style: c = CA[(k - PA.index(p)) mod 26])
 
-For a given alphabet and period, every column's shift is chosen by letter
-frequencies (chi-squared), so only the alphabet is searched. The C kernel
-scores every dictionary alphabet; the best are decrypted and ranked by n-grams.
+For a given alphabet and period, every column's shift is chosen by English
+letter frequencies (chi-squared against ngram_scoring.ENGLISH_FREQUENCIES,
+whatever the session language), so only the alphabet is searched. The C
+kernel scores every dictionary alphabet; the best are decrypted and ranked by
+n-grams (cipher_profile.fitness_function).
 Quagmire IV (two different keyword alphabets) is not searched exhaustively.
 """
 import os
 
+from ngram_scoring import ENGLISH_FREQUENCIES
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 WORDLIST = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
-ENGLISH = [8.12, 1.49, 2.71, 4.32, 12.02, 2.30, 2.03, 5.92, 7.31, 0.10, 0.69, 3.98, 2.61,
-           6.95, 7.68, 1.82, 0.11, 6.02, 6.28, 9.10, 2.88, 1.11, 2.09, 0.17, 2.11, 0.07]
-EXPECTED = [f / 100 for f in ENGLISH]
+# English letter probabilities (A-Z) for the chi-squared shift fit.
+EXPECTED = [f / 100 for f in ENGLISH_FREQUENCIES]
 MODES = {1: "Quagmire I (keyed plaintext alphabet)", 2: "Quagmire II (keyed cipher alphabet)",
          3: "Quagmire III (both keyed, like Kryptos)"}
 STORY_WORDS = ["KRYPTOS", "PALIMPSEST", "ABSCISSA", "BERLINCLOCK", "PROVENANCE", "PORTAL", "PELLEGRIN",
@@ -167,7 +169,7 @@ def search(codes, period, alphabets, modes=(1, 2, 3), variants=(0, 1), keep=40, 
 def run():
     import native
     import cipher_profile as cp
-    from ngram_scoring import text_to_codes
+    from ngram_scoring import current_language, text_to_codes
     native.require()
     banner("Quagmire / Keyword-Alphabet Periodic", "Every dictionary word as the alphabet keyword, Quagmire I-III")
     codes = text_to_codes(input(f"{GREY}Enter ciphertext: {RESET}"))
@@ -208,10 +210,10 @@ def run():
     for period in periods:
         results += [(r, period) for r in search(codes, period, alphabets)]
     results.sort(key=lambda entry: -entry[0][0])
-    print(f"\n{BOLD}Best results{RESET} {GREY}(fitness: higher = more English){RESET}")
+    print(f"\n{BOLD}Best results{RESET} {GREY}(fitness: higher = more {current_language().capitalize()}){RESET}")
     for (score, word, mode, variant, key, plain), period in results[:10]:
         verdict = cp.judge(score, refs)
-        colour = GREEN if verdict == "reads as English" else YELLOW if verdict == "partly English" else GREY
+        colour = GREEN if verdict.startswith("reads") else YELLOW if verdict.startswith("partly") else GREY
         print(f"\n{CYAN}{MODES[mode]}{RESET}, {'Vigenere' if variant == 0 else 'Beaufort'}, alphabet keyword "
               f"{YELLOW}{word}{RESET} ({keyword_alphabet(word)}), period {period}, key {YELLOW}{key}{RESET}")
         print(f"   fitness {score:.1f} {colour}[{verdict}]{RESET}  {plain[:100]}")

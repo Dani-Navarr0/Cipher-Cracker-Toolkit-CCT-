@@ -14,7 +14,6 @@ Notes on combinations (these follow from the cipher definitions):
   * A periodic (Vigenere-family) layer depends on letter positions, so its order
     relative to a transposition or substitution DOES matter.
 """
-import os
 import random
 import re
 import time
@@ -26,9 +25,10 @@ from layered import (
     SubstitutionLayer, TranspositionLayer,
 )
 from ngram_scoring import (
-    DEFAULT_NGRAM_PATH, add_spaces, available_spacing_models, codes_to_text,
-    load_ngram_scores, load_spacing_model, resolve_ngram_path, text_to_codes,
+    ENGLISH_FREQUENCIES, add_spaces, available_spacing_models, codes_to_text, current_language,
+    default_ngram_path, load_ngram_scores, load_spacing_model, text_to_codes,
 )
+from symbols import index_of_coincidence
 
 from theme import BLUE, BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option, rule, section
 
@@ -146,17 +146,12 @@ def ask_variant():
     return PERIODIC_VARIANTS.get(input("Select (Enter = 1): ").strip(), 'vigenere')
 
 
-def ioc(codes) -> float:
-    total = len(codes)
-    return sum(codes.count(c) * (codes.count(c) - 1) for c in range(26)) / (total * (total - 1)) if total > 1 else 0.0
-
-
 def print_hints(codes):
     """Cheap statistics that indicate which layer types are present."""
-    from layered import ENGLISH_FREQUENCIES
     total = len(codes)
-    value = ioc(codes)
-    chi = sum((codes.count(c) - ENGLISH_FREQUENCIES[c] * total / 100) ** 2 / (ENGLISH_FREQUENCIES[c] * total / 100) for c in range(26))
+    value = index_of_coincidence(codes)
+    expected = [frequency * total / 100 for frequency in ENGLISH_FREQUENCIES]
+    chi = sum((codes.count(c) - expected[c]) ** 2 / expected[c] for c in range(26))
     section("Ciphertext statistics")
     print(f"Letters: {YELLOW}{total}{RESET} | IoC: {YELLOW}{value:.4f}{RESET} {GREY}(English ~0.066, random ~0.038){RESET} "
           f"| Chi-squared vs English: {YELLOW}{chi:.0f}{RESET}")
@@ -287,8 +282,10 @@ def describe_combo(combo):
     )
 
 
-def execute(cipher, settings, ngram_path=DEFAULT_NGRAM_PATH, entropy_weight=0.5):
-    """Run every job for the settings; returns results sorted best first."""
+def execute(cipher, settings, ngram_path=None, entropy_weight=0.5):
+    """Run every job for the settings; returns results sorted best first.
+    ``ngram_path`` None: the session language's default model."""
+    ngram_path = ngram_path or default_ngram_path()
     jobs = []
     for combo in settings['combos']:
         for _ in range(settings['restarts']):
@@ -340,15 +337,20 @@ def show_results(results):
     print(f"Layers: {CYAN}{best['label']}{RESET}")
     for line in best['keys']:
         print(f"  {line}")
-    print(f"Fitness: {GREEN}{best['score']:.1f}{RESET} {GREY}(higher is better; English text typically scores ~200+ with 5-grams){RESET}")
+    language = current_language()
+    typical = "; English text typically scores ~200+ with 5-grams" if language == "english" else ""
+    print(f"Fitness: {GREEN}{best['score']:.1f}{RESET} {GREY}(higher is better{typical}){RESET}")
     print(f"Runs reaching this same plaintext: {YELLOW}{agreeing}/{len(results)}{RESET} "
           f"{GREY}(independent runs agreeing is good evidence of a real solution){RESET}")
     print(f"\nPlaintext:\n{GREEN}{best['plaintext']}{RESET}")
 
+    # word spaces with the session language's spacing model (English when that language has none)
     models = available_spacing_models()
-    english = next((p for p in models if p.parent.name.lower() == "english"), models[0] if models else None)
-    if english:
-        print(f"\nWith word spaces {GREY}(automatic, English model){RESET}:\n{CYAN}{add_spaces(best['plaintext'], load_spacing_model(english))}{RESET}")
+    spacing = next((p for p in models if p.parent.name.lower() == language), None) or next(
+        (p for p in models if p.parent.name.lower() == "english"), models[0] if models else None)
+    if spacing:
+        print(f"\nWith word spaces {GREY}(automatic, {spacing.parent.name} model){RESET}:\n"
+              f"{CYAN}{add_spaces(best['plaintext'], load_spacing_model(spacing))}{RESET}")
 
     section("Top runs")
     for rank, result in enumerate(results[:8], start=1):
@@ -384,7 +386,7 @@ def ask_ciphertext():
 def session_status(cipher, settings, results):
     rule()
     preview = codes_to_text(cipher)
-    print(f"{BOLD}Ciphertext{RESET} {GREY}({len(cipher)} letters, IoC {ioc(cipher):.4f}):{RESET} "
+    print(f"{BOLD}Ciphertext{RESET} {GREY}({len(cipher)} letters, IoC {index_of_coincidence(cipher):.4f}):{RESET} "
           f"{preview[:48]}{'...' if len(preview) > 48 else ''}")
     if settings:
         print(f"{BOLD}Last search{RESET} {GREY}:{RESET} {COMBINATIONS[settings['choice']][0]} "

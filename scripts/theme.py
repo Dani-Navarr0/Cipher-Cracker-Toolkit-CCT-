@@ -8,9 +8,12 @@ invisible on dark themes). Set the environment variable NO_COLOR to disable
 colour output entirely (https://no-color.org).
 """
 import os
+import re
 import shutil
 
 _ENABLED = "NO_COLOR" not in os.environ
+# Terminal escape sequences (colours and cursor codes): ESC [ parameters letter.
+_ANSI = re.compile(r"\033\[[0-9;?]*[A-Za-z]")
 
 
 def _code(sequence: str) -> str:
@@ -19,7 +22,6 @@ def _code(sequence: str) -> str:
 
 RESET = _code("0")
 BOLD = _code("1")
-DIM = _code("2")
 REVERSE = _code("7")
 
 # Semantic palette (names kept compatible with the modules' existing usage).
@@ -29,10 +31,15 @@ YELLOW = _code("38;5;178")   # values, keys, options
 BLUE = _code("38;5;75")      # section headings
 CYAN = _code("38;5;80")      # secondary information
 GREY = _code("38;5;245")     # hints, separators, prompts
-WHITE = _code("39")          # terminal default foreground (works on light themes)
 ACCENT = _code("38;5;209")   # titles and the selected menu item
 
 MAX_WIDTH = 78
+
+
+def strip_ansi(text) -> str:
+    """``text`` (any object, as str) without its terminal escape sequences
+    (colour codes), for files and for measuring printed width."""
+    return _ANSI.sub("", str(text))
 
 
 def width() -> int:

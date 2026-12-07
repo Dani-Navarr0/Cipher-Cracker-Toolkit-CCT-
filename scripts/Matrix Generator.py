@@ -1,9 +1,5 @@
-import os
-import datetime
-import re
-
 # ANSI color codes for terminal output
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
+from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
 
 def get_divisors(n):
     """Return all divisors of n."""
@@ -26,19 +22,11 @@ def create_matrix(string, rows, cols):
 
 def read_matrix_columns(matrix, rows, cols):
     """Read matrix columns from left to right."""
-    result = ""
-    for j in range(cols):
-        for i in range(rows):
-            result += matrix[i][j]
-    return result
+    return "".join(matrix[i][j] for j in range(cols) for i in range(rows))
 
 def read_matrix_columns_reverse(matrix, rows, cols):
     """Read matrix columns from right to left."""
-    result = ""
-    for j in range(cols - 1, -1, -1):
-        for i in range(rows):
-            result += matrix[i][j]
-    return result
+    return "".join(matrix[i][j] for j in range(cols - 1, -1, -1) for i in range(rows))
 
 def print_matrix(matrix, rows, cols):
     """Print the matrix to the console."""
@@ -57,7 +45,8 @@ def process_string(input_string, output_file="matrix_outputs.txt"):
     print(f"{GREY}Divisors:{RESET} {divisors}")
     
     try:
-        with open(output_file, "w") as file:
+        # UTF-8: the input may hold any characters (the Windows default code page cannot write all of them)
+        with open(output_file, "w", encoding="utf-8") as file:
             file.write(f"Input string: {input_string}\n")
             file.write(f"Length: {length}\n")
             file.write(f"Divisors: {divisors}\n\n")

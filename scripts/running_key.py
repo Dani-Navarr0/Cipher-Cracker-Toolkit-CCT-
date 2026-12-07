@@ -1,7 +1,7 @@
-import string
 from utils.utils import get_input_ciphertexts
 
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
+from crib_drag import key_fragment
+from theme import RED, GREEN, YELLOW, GREY, RESET, banner
 
 def decrypt_running_key(ciphertext: str, key_text: str) -> str:
     key_chars = [k for k in key_text.upper() if "A" <= k <= "Z"]
@@ -23,26 +23,22 @@ def decrypt_running_key(ciphertext: str, key_text: str) -> str:
     return "".join(plaintext)
 
 def crib_drag(ciphertext: str, crib: str):
-    ciphertext_chars = [c for c in ciphertext.upper() if c.isalpha()]
-    crib_chars = [c for c in crib.upper() if c.isalpha()]
-    
+    """The Vigenere key snippet (K = C - P mod 26, tool 33's key_fragment)
+    under the crib at every offset of the ciphertext's letters, unranked
+    (tool 33 ranks the snippets and adds the Beaufort variants)."""
+    ciphertext_chars = "".join(c for c in ciphertext.upper() if c.isalpha())
+    crib_chars = "".join(c for c in crib.upper() if c.isalpha())
+
     if len(crib_chars) > len(ciphertext_chars):
         print(f"{RED}Crib is longer than ciphertext!{RESET}")
         return
-        
+
     print(f"\n{YELLOW}--- Crib Drag Results for '{crib.upper()}' ---{RESET}")
     print(f"{GREY}Showing underlying key snippets if '{crib.upper()}' was at that position:{RESET}\n")
-    
+
     for offset in range(len(ciphertext_chars) - len(crib_chars) + 1):
-        key_snippet = []
-        for i in range(len(crib_chars)):
-            c_val = ord(ciphertext_chars[offset + i]) - 65
-            p_val = ord(crib_chars[i]) - 65
-            # K = C - P mod 26
-            k_val = (c_val - p_val + 26) % 26
-            key_snippet.append(chr(k_val + 65))
-            
-        print(f"Offset {offset:>3}: {GREEN}{''.join(key_snippet)}{RESET}")
+        snippet = key_fragment(ciphertext_chars[offset:offset + len(crib_chars)], crib_chars, "vigenere")
+        print(f"Offset {offset:>3}: {GREEN}{snippet}{RESET}")
 
 def run():
     banner("Running Key Cipher", "Book-key decryption and crib dragging")

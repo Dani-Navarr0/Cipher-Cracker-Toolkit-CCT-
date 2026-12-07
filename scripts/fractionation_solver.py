@@ -8,7 +8,6 @@ block). The whole annealing run is in C (native/digraphic.c); encrypt and
 make_decryptor are one-shot helpers.
 """
 import ctypes
-import os
 import random
 
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner
@@ -82,15 +81,16 @@ def solve(ciphertext, period, kind="bifid", iterations=400_000, seed=None, t_sta
     cells per move, cooling t_start -> 0.1, then a polish over every single
     swap. Returns (fitness, key string, plaintext string)."""
     from native import digraphic
-    from ngram_scoring import DEFAULT_NGRAM_PATH, load_ngram_scores
+    from ngram_scoring import default_ngram_path, load_ngram_scores
     if seed is not None:
         random.seed(seed)
     spec = KINDS[kind]
     symbols = spec["symbols"]
     count = len(symbols)
-    # the model and weight of cipher_profile.fitness_function()
+    # the session language's default model and the weight of cipher_profile.fitness_function();
+    # worker processes inherit the session language (CCT_LANGUAGE)
     cipher = digraphic.make_cipher(digraphic.FRACTION, to_symbols(ciphertext, kind), count, _to_az_table(kind),
-                                   load_ngram_scores(DEFAULT_NGRAM_PATH), period=period, dims=spec["dims"],
+                                   load_ngram_scores(default_ngram_path()), period=period, dims=spec["dims"],
                                    side=spec["side"])
     final, keys = digraphic.anneal(cipher, [random.sample(range(count), count)], iterations, t_start, 0.1,
                                    random.getrandbits(64), polish_rounds=10)
@@ -155,7 +155,7 @@ def run():
     for period, score, key, plain in results[:6]:
         agreeing = sum(1 for r in results if r[3] == plain)
         verdict = cp.judge(score, refs)
-        colour = GREEN if verdict == "reads as English" else YELLOW if verdict == "partly English" else GREY
+        colour = GREEN if verdict.startswith("reads") else YELLOW if verdict.startswith("partly") else GREY
         print(f"\nperiod {period or 'whole text'}: key {CYAN}{key}{RESET} fitness {score:.1f} "
               f"{colour}[{verdict}]{RESET} ({agreeing} run(s) agree)\n   {plain[:100]}")
 

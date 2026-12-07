@@ -26,6 +26,7 @@ returns a wrong primer because each chain has only a few letters.
 import os
 from functools import lru_cache
 
+from ngram_scoring import codes_to_text, current_language, text_to_codes
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -61,12 +62,10 @@ def encrypt_codes(plain, primer, kind="plaintext", variant="vigenere"):
     return cipher
 
 
-def to_codes(text):
-    return bytes(ord(ch) - 65 for ch in text.upper() if "A" <= ch <= "Z")
-
-
-def to_text(codes):
-    return "".join(ALPHABET[c] for c in codes)
+# Text <-> codes 0-25: the letters A-Z of the upper-cased text (other characters
+# are dropped), and back.
+to_codes = text_to_codes
+to_text = codes_to_text
 
 
 def decrypt_autokey(ciphertext, primer, kind="plaintext", variant="vigenere"):
@@ -289,7 +288,7 @@ def show_ranked(results, cipher_length, limit=8, marks=None):
     refs = cp.references(cipher_length) if cipher_length >= cp.MIN_LETTERS else None
     for rank, (score, kind, variant, primer, plain) in enumerate(results[:limit], start=1):
         verdict = cp.judge(score, refs) if refs else ""
-        colour = GREEN if verdict == "reads as English" else YELLOW if verdict == "partly English" else GREY
+        colour = GREEN if verdict.startswith("reads") else YELLOW if verdict.startswith("partly") else GREY
         mark = marks[rank - 1] if marks else ""
         print(f"\n{rank}. {CYAN}{describe(kind, variant, primer)}{RESET}  fitness {score:.1f} "
               f"{colour}{'[' + verdict + ']' if verdict else ''}{RESET}{mark}")
@@ -332,6 +331,7 @@ def run():
     import cipher_profile as cp
     native.require()
     fitness = cp.fitness_function()
+    language = current_language().capitalize()
     if mode == "3":
         phrases = [p.strip() for p in input("Known plaintext words (comma-separated, optional): ").split(",")
                    if p.strip()]
@@ -340,7 +340,7 @@ def run():
         results = dictionary_attack(cipher, fitness, phrases=phrases,
                                     report=lambda done, total: print(f"  {done / total:.0%}", end="\r"))
         print(" " * 40, end="\r")
-        print(f"{BOLD}Best primers{RESET} {GREY}(phrase matches first, then higher fitness = more English){RESET}")
+        print(f"{BOLD}Best primers{RESET} {GREY}(phrase matches first, then higher fitness = more {language}){RESET}")
         show_ranked([result[:5] for result in results], len(cipher), limit=10,
                     marks=[f" {GREEN}[phrase match]{RESET}" if result[5] else "" for result in results])
         return
@@ -352,10 +352,10 @@ def run():
     results = attack(cipher, max_length, fitness,
                      report=lambda length: print(f"  primer length {length} done", end="\r"))
     print(" " * 40, end="\r")
-    print(f"{BOLD}Best results{RESET} {GREY}(higher fitness = more English){RESET}")
+    print(f"{BOLD}Best results{RESET} {GREY}(higher fitness = more {language}){RESET}")
     show_ranked(results, len(cipher))
     print(f"\n{GREY}The primer letters only affect the first letters of each chain; a result that reads as "
-          f"English with an odd-looking primer is still a solution (the primer may be a word you can now "
+          f"{language} with an odd-looking primer is still a solution (the primer may be a word you can now "
           f"guess). Short texts can give several near-equal primers.{RESET}")
 
 

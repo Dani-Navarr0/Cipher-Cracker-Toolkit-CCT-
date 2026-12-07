@@ -17,6 +17,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
 import native  # noqa: E402
 import ngram_scoring as ns  # noqa: E402
 from annealing import Fitness, Schedule  # noqa: E402
+from transposition_core import order_to_keyword  # noqa: E402
 from layered import (LayeredSolver, PeriodicLayer, SubstitutionLayer, TRANSPOSITION_MODES,  # noqa: E402
                      TranspositionLayer)
 
@@ -223,10 +224,10 @@ class Tool31Tests(unittest.TestCase):
         m = ns.load_ngram_scores(ns.DEFAULT_NGRAM_PATH)
         results = []
         with contextlib.redirect_stdout(io.StringIO()):
-            for mode in ("1", "3"):
-                results.append(tool31.run_simulated_annealing(cipher, m, 20.0, 0.99, 500, 0.5, mode, 0.060, 0.070))
-        for key, score, ioc, text in results:
-            self.assertEqual(text, PLAINTEXT)
+            for seed in (1, 2):
+                results.append(tool31.run_simulated_annealing(cipher, m, 400_000, 0.5, 20.0, seed))
+        for key, score, text in results:
+            self.assertEqual(text, ns.codes_to_text(codes(PLAINTEXT)))
             # key[p] = cipher letter of plaintext letter p, for the letters that occur
             for p in set(codes(PLAINTEXT)):
                 self.assertEqual(key[p], chr(65 + sigma[p]))
@@ -254,7 +255,7 @@ class Tool20Tests(unittest.TestCase):
     def setUp(self):
         import columnar_transposition as tool20
         self.tool20 = tool20
-        self.model = tool20.load_bigram_frequencies(tool20.ngram_path)
+        self.model = ns.load_ngram_scores(ns.DEFAULT_NGRAM_PATH)
 
     def test_exhaustive_matches_reference_ranking(self):
         import contextlib
@@ -269,7 +270,7 @@ class Tool20Tests(unittest.TestCase):
             expected, matches = reference_topk(cipher_codes, width, self.model, tool20.KEEP_PER_BATCH,
                                                [codes("RIVER"), codes("GOLD")])
             self.assertEqual(results[0]['plaintext'], PLAINTEXT[:200])
-            self.assertEqual(results[0]['key'], tool20.order_to_key(order))
+            self.assertEqual(results[0]['key'], order_to_keyword(order))
             got = [tool20.key_order(result['key']) for result in results]
             self.assertEqual(set(got), set(expected) | matches, width)
             self.assertEqual([o for o in got if o in set(expected)], expected, width)
@@ -325,7 +326,7 @@ class Tool20Tests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             keys, plaintext, cost = tool20.anneal_columnar(cipher, [10], 200_000, 3)
         self.assertEqual(plaintext, PLAINTEXT)
-        self.assertEqual(keys[0], tool20.order_to_key(order))
+        self.assertEqual(keys[0], order_to_keyword(order))
         o1, o2 = random.sample(range(5), 5), random.sample(range(7), 7)
         cipher = ns.codes_to_text(encrypt_transposition(encrypt_transposition(codes(PLAINTEXT), 5, o1), 7, o2))
         with contextlib.redirect_stdout(io.StringIO()):

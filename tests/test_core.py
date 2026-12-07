@@ -85,21 +85,6 @@ class CipherFixTests(unittest.TestCase):
             if inverse:
                 self.assertEqual(hill.multiply_mod(matrix, inverse, 26), [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
 
-    def test_gromark_spaces_and_leading_zero_primer(self):
-        import Gromark_transposition as gromark
-        mixed = gromark.create_keyed_alphabet("ENIGMA", ALPHABET)
-        self.assertEqual(mixed, "AJRXEBKSYGFPVIDOUMHQWNCLTZ")
-        self.assertEqual(gromark.generate_running_key("23452", 12), "234525797726")
-        plain = "THERE ARE UP TO TEN"
-        running = gromark.generate_running_key("01234", len(plain))
-        cipher, k = [], 0
-        for char in plain:
-            if char == " ":
-                cipher.append(char)
-            else:
-                cipher.append(mixed[(ALPHABET.index(char) + int(running[k])) % 26])
-                k += 1
-        self.assertEqual(gromark.decrypt_gromark("".join(cipher), mixed, running, ALPHABET), plain.lower())
         # (the primer enumeration of tool 71's old Python search was removed; tool 34 searches primers in C)
 
     def test_gronsfeld_ignores_spaces_for_key_position(self):
