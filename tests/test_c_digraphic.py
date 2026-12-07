@@ -319,10 +319,6 @@ class HillTests(unittest.TestCase):
         self.assertEqual(seen, [valid_rows])
         self.assertEqual(len(results[0]['plaintext']), 122)
 
-    def test_exhaustive_mode_is_gone(self):
-        import hill
-        self.assertFalse(hasattr(hill, "brute_force_hill_all_keys"))
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,14 +12,14 @@ import random
 import time
 
 from annealing import Fitness, Schedule
+# English letter frequencies (%), used to seed keys from letter counts (also
+# imported from here by other modules).
+from ngram_scoring import ENGLISH_FREQUENCIES
 from transposition_core import make_permuter
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-# English letter frequencies (%), used to seed keys from letter counts.
-ENGLISH_FREQUENCIES = [
-    8.12, 1.49, 2.71, 4.32, 12.02, 2.30, 2.03, 5.92, 7.31, 0.10, 0.69, 3.98, 2.61,
-    6.95, 7.68, 1.82, 0.11, 6.02, 6.28, 9.10, 2.88, 1.11, 2.09, 0.17, 2.11, 0.07,
-]
+# Letter codes from the most to the least frequent in English.
+_ENGLISH_ORDER = sorted(range(26), key=lambda code: -ENGLISH_FREQUENCIES[code])
 TRANSPOSITION_MODES = {
     'write_rows_read_cols': 'Write Rows, Read Columns (Standard Columnar)',
     'write_rows_read_rows': 'Write Rows, Read Rows',
@@ -46,8 +46,7 @@ class SubstitutionLayer:
     def seed(self, source):
         """Map cipher letters to plaintext letters by frequency rank."""
         cipher_order = sorted(range(26), key=lambda code: -source.count(code))
-        english_order = sorted(range(26), key=lambda code: -ENGLISH_FREQUENCIES[code])
-        for cipher, plain in zip(cipher_order, english_order):
+        for cipher, plain in zip(cipher_order, _ENGLISH_ORDER):
             self.table[cipher] = plain
 
     def decrypt(self, source):
@@ -144,13 +143,13 @@ class PeriodicLayer:
         for column in range(self.period):
             letters = source[column::self.period]
             total = max(1, len(letters))
+            expected = [frequency * total / 100 for frequency in ENGLISH_FREQUENCIES]
             best_shift, best_chi = 0, float("inf")
             for shift in range(26):
                 plain = letters.translate(self.tables[shift])
                 chi = 0.0
                 for code in range(26):
-                    expected = ENGLISH_FREQUENCIES[code] * total / 100
-                    chi += (plain.count(code) - expected) ** 2 / expected
+                    chi += (plain.count(code) - expected[code]) ** 2 / expected[code]
                 if chi < best_chi:
                     best_shift, best_chi = shift, chi
             self.key[column] = best_shift

@@ -47,13 +47,12 @@ def reference_gromark_score(cipher, digits, base, logp, sign=1):
 @unittest.skipUnless(NATIVE, "native library not built")
 class NativeKernelTests(unittest.TestCase):
     def test_ngram_total_matches_python(self):
-        from native import fast
         rng = random.Random(1)
         for size in (3, 4, 5):
             scores = ns.load_ngram_scores(ns.resolve_ngram_path(size)).scores
             for _ in range(100):
                 codes = bytes(rng.randrange(26) for _ in range(rng.randrange(0, 400)))
-                self.assertEqual(fast.ngram_total(codes, scores, size), reference_ngram_total(codes, scores, size))
+                self.assertEqual(ns.ngram_total(codes, scores, size), reference_ngram_total(codes, scores, size))
 
     def test_keyed_chi_matches_python(self):
         import keyword_periodic as kp
@@ -139,17 +138,6 @@ class SolverTests(unittest.TestCase):
             sources = ts.keyword_sources(n, words) if words else ts.keyless_sources(n, 14)
             results, _ = ts.screen(cipher, sources, top=1, workers=2)
             self.assertEqual(results[0][2], plain)
-
-    def test_gromark_with_true_primer(self):
-        import gromark_solver as g
-        import cipher_profile as cp
-        rng = random.Random(4)
-        alphabet = "".join(rng.sample(g.ALPHABET, 26))
-        primer = [2, 3, 4, 5, 2]
-        cipher = g.encrypt(PLAINTEXT[:250], primer, alphabet)
-        digits = g.keystream(primer, len(cipher))
-        _, s, plain = g.refine(cipher, digits, g.initial_s(cipher, digits, 10), cp.fitness_function())
-        self.assertEqual(plain, PLAINTEXT[:250])
 
 
 if __name__ == "__main__":

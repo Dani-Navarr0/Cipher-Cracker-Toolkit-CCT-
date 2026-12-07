@@ -1,11 +1,9 @@
 import os
-import re
 import sys
 import time
 import random
 import importlib
 import traceback
-from datetime import datetime
 
 # Ensure console handles UTF-8 safely
 if hasattr(sys.stdout, 'reconfigure'):
@@ -19,7 +17,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'script
 
 from theme import (  # noqa: E402  (needs the scripts path above)
     ACCENT, BLUE, BOLD, CYAN, GREEN, GREY, RED, RESET, REVERSE, YELLOW,
-    banner, option, section,
+    banner, option, section, strip_ansi,
 )
 import session  # noqa: E402
 
@@ -40,7 +38,7 @@ CATEGORIES = [
         ("C", "Set ciphertext", "session", "Paste or load the ciphertext once; every tool then offers it"),
         (1, "Unknown Cipher Analyzer", "cipher_analyzer", "Ranks likely cipher types, quick solves, marks the tools to try"),
         (2, "Index of Coincidence", "ioc", "Mono or poly? English ~0.066, random letters ~0.038"),
-        (3, "Frequency Analysis", "freq_analysis", "Letter, bigram and trigram counts vs English"),
+        (3, "Frequency Analysis", "freq_analysis", "Symbol, bigram and trigram counts vs English"),
         (4, "Kasiski Examination", "kasiski", "Distances between repeats point to a periodic key length"),
         (5, "Friedman Test", "friedman_test", "Estimate a periodic key length from the IoC"),
     ]),
@@ -99,6 +97,7 @@ CATEGORIES = [
     ]),
     # Hotkeys only (footer); must stay the LAST category.
     ("System", [
+        ("L", "Language", "language", "Language of the plaintext for the default n-gram model (saved per machine)"),
         ("H", "Help", "help", "Workflow, keys and every tool by family"),
         ("A", "About", "about", "Version, credits and data sources"),
         ("Q", "Exit", "exit", "Leave the toolkit"),
@@ -110,7 +109,7 @@ FAMILY = ["Start", "Mono", "Periodic", "Aperiodic", "Transposition", "Polygraphi
           "Utilities", "Setup", "System"]
 
 ITEMS = [item for _, items in CATEGORIES for item in items]
-# The tool grid; the System entries are hotkeys (H, A, Q) shown in the footer.
+# The tool grid; the System entries are hotkeys (L, H, A, Q) shown in the footer.
 GRID_CATEGORIES = CATEGORIES[:-1]
 NAV_ITEMS = [item for _, items in GRID_CATEGORIES for item in items]
 FAMILY_OF = {id(item): FAMILY[index] for index, (_, items) in enumerate(CATEGORIES) for item in items}
@@ -239,12 +238,42 @@ LOGO = [
 # Menu rendering
 # --------------------------------------------------------------------------
 
-_ANSI = re.compile(r"\033\[[0-9;?]*[A-Za-z]")
+def visible_len(text):
+    """Width on screen: colour codes take no room."""
+    return len(strip_ansi(text))
 
 
 def pad(text, length):
     """Pad to a visible width, ignoring colour codes."""
-    return text + " " * max(0, length - len(_ANSI.sub("", text)))
+    return text + " " * max(0, length - visible_len(text))
+
+
+def language_name():
+    """The session language, capitalised (English unless L chose another)."""
+    import ngram_scoring
+    return ngram_scoring.current_language().capitalize()
+
+
+def footer_hint(columns_count, nav, has_suggestions):
+    """The key hints for the footer: the most detailed set that fits the width."""
+    suggestion = ["N next suggested"] if has_suggestions else []
+    short_suggestion = ["N next"] if has_suggestions else []
+    variants = (
+        [nav, "PgUp/PgDn family", "type a number", "Enter open", "C text", *suggestion,
+         "P compute", "L language", "H help", "Q quit"],
+        [nav, "PgDn family", "number = jump", "Enter", "C text", *short_suggestion,
+         "P compute", "L language", "H help", "Q quit"],
+        [nav, "PgDn family", "number = jump", "Enter", "C text", *short_suggestion, "L language", "H help", "Q quit"],
+        [nav, "PgDn family", "number = jump", "Enter", "C text", "L language", "H help", "Q quit"],
+        [nav, "number = jump", "Enter", "C text", "L language", "H help", "Q quit"],
+    )
+    limit = columns_count - 2
+    hint = ""
+    for parts in variants:
+        hint = " · ".join(parts)
+        if len(hint) <= limit:
+            break
+    return hint[:limit]
 
 
 def build_columns(column_count):
@@ -336,14 +365,19 @@ def render_menu(selected_index, number_buffer, scroll):
             return pad(f"  {dot}{YELLOW}{label}{RESET}  {dim}{title}{RESET}", cell)
         return " " * cell
 
-    # ---- header: title + engine status, then one line saying what to do next
+    # ---- header: title + language + engine status, then one line saying what to do next
     out = []
     body_rows = max(len(column) for column in columns)
     status = (f"{GREY}C engines ready{RESET}" if engines_ready else f"{YELLOW}C engines not built: open 91{RESET}")
     if rows >= body_rows + len(LOGO) + 8:
         out += [f"  {ACCENT}{line}{RESET}" for line in LOGO]
     title = f"  {ACCENT}{BOLD}CIPHER CRACKER TOOLKIT{RESET}  {GREY}v{VERSION}{RESET}"
-    gap = max(2, rule_width - len(_ANSI.sub("", title)) - len(_ANSI.sub("", status)))
+    language = language_name()
+    for label in (f"{GREY}Language: {CYAN}{language}{GREY} · {RESET}", f"{CYAN}{language}{GREY} · {RESET}"):
+        if visible_len(title) + 2 + visible_len(label + status) <= columns_count - 1:
+            status = label + status
+            break
+    gap = max(2, rule_width - visible_len(title) - visible_len(status))
     out.append(title + " " * gap + status)
     if not has_text:
         guide = ("▶ Start: press C to paste your ciphertext, then 1 = Unknown Cipher Analyzer" if columns_count >= 92
@@ -355,9 +389,8 @@ def render_menu(selected_index, number_buffer, scroll):
             tail = f"Suggested: {numbers}  (N = next)"
         else:
             tail = "▶ Next: 1 Analyzer"
-        letters = sum(ch.isalpha() for ch in session.get_ciphertext())
-        # summary(room) is the preview (room characters) plus " (N letters)"
-        room = columns_count - 1 - len("  Ciphertext: ") - 2 - len(tail) - len(f" ({letters} letters)")
+        # summary(room) is the preview (room characters) plus " (N letters)" or " (N symbols)"
+        room = columns_count - 1 - len("  Ciphertext: ") - 2 - len(tail) - len(f" ({session.length_label()})")
         if room >= 8:
             out.append(f"  {GREY}Ciphertext:{RESET} {CYAN}{session.summary(room)}{RESET}  {YELLOW}{tail}{RESET}")
         else:
@@ -390,20 +423,14 @@ def render_menu(selected_index, number_buffer, scroll):
     if not engines_ready and needs_c(selected_item):
         description += " · needs C engines (91)"
     crumb = f" {GREY}{FAMILY_OF[id(selected_item)]} ›{RESET} {CYAN}{selected_item[1]}{RESET} {GREY}·{RESET} "
-    room = max(0, limit - len(_ANSI.sub("", crumb)))
+    room = max(0, limit - visible_len(crumb))
     out.append(crumb + description[:room])
     nav = "↑↓←→ move" if len(columns) > 1 and body_rows <= available else "↑↓ move"
-    next_key = " · N next suggested" if suggestions else ""
-    if columns_count >= 110:
-        hint = f"{nav} · PgUp/PgDn family · type a number · Enter open · C text{next_key} · P compute · H help · Q quit"
-    elif columns_count >= 92:
-        hint = f"{nav} · PgDn family · number = jump · Enter · C text{' · N next' if suggestions else ''} · H help · Q quit"
-    else:
-        hint = "↑↓ move · PgDn family · number = jump · Enter · C text · H help · Q quit"
+    hint = footer_hint(columns_count, nav, bool(suggestions))
     jump = f"Go to: {number_buffer}_" if number_buffer else ""
     if jump and len(hint) + len(jump) + 3 > limit:
         hint = ""
-    out.append(f" {GREY}{hint[:limit]}{RESET}{'   ' if hint and jump else ''}{YELLOW}{jump}{RESET}")
+    out.append(f" {GREY}{hint}{RESET}{'   ' if hint and jump else ''}{YELLOW}{jump}{RESET}")
 
     sys.stdout.write("\033[H" + "\n".join(line + "\033[K" for line in out) + "\033[J")
     sys.stdout.flush()
@@ -481,6 +508,8 @@ def select_menu_option(selected=None):
                 return find_item('session'), selected
             elif key in ('p', 'P'):
                 return find_item('compute'), selected
+            elif key in ('l', 'L'):
+                return find_item('language'), selected
     finally:
         show_cursor()
 
@@ -538,8 +567,8 @@ def show_help():
 {BOLD}Keys{RESET}
   Arrows (or W/S) move; Left/Right switch column; PgUp/PgDn jump between family
   blocks; typing a number jumps to it (e.g. {Y}44{R}); Enter opens. {Y}C{R} ciphertext,
-  {Y}P{R} compute settings, {Y}N{R} next suggested tool, {Y}H{R} help, {Y}A{R} about, {Y}Q{R} quit.
-  Inside a tool, {Y}Ctrl+C{R} stops the current step and returns to this menu.
+  {Y}L{R} language, {Y}P{R} compute settings, {Y}N{R} next suggested tool, {Y}H{R} help, {Y}A{R} about,
+  {Y}Q{R} quit. Inside a tool, {Y}Ctrl+C{R} stops the current step and returns to the menu.
 
 {BOLD}Speed{RESET}
   Every annealing, dictionary and large brute-force search runs in the C engines
@@ -547,11 +576,14 @@ def show_help():
   {Y}91{R} (python -m pip install ziglang first). {Y}92{R} / {Y}P{R} sets how many worker processes
   searches may use and their priority, so the computer stays usable.
 
-{BOLD}Scoring{RESET}
-  Solvers rank candidate plaintexts with English n-gram statistics (5-grams by
-  default, AZdecrypt data in N-grams/). "Fitness" is higher-is-better; "N-gram
-  cost/score" is lower-is-better. Several independent runs that agree on the
-  same plaintext are strong evidence of a real solution.""")
+{BOLD}Scoring and language{RESET}
+  Solvers rank candidate plaintexts with n-gram statistics (AZdecrypt data in
+  N-grams/): English 5-grams by default. {Y}L{R} sets the language of the plaintext
+  and saves it on this machine; tools that use the default model then score
+  with that language's 5-grams (only English also has 2-, 3-, 4- and 6-grams).
+  "Fitness" is higher-is-better; "N-gram cost/score" is lower-is-better.
+  Several independent runs that agree on the same plaintext are strong
+  evidence of a real solution.""")
     for name, items in GRID_CATEGORIES:
         section(name)
         for key, title, _, description in items:
@@ -598,10 +630,24 @@ def edit_session():
         pause()
 
 
+def edit_language():
+    """Menu key L: choose the plaintext language (compute.py saves it for this machine)."""
+    clear_screen()
+    import compute
+    try:
+        changed = compute.choose_language()
+    except KeyboardInterrupt:          # back to the menu, keeping the session (as the tools do)
+        print(f"\n{YELLOW}Interrupted.{RESET}")
+        return
+    if changed:
+        pause()
+
+
 # Every solver runs its searches in the C engines (there is no Python fallback).
-# These tools never use them, so they open without the build.
+# These grid items never use them, so they open without the build. (Help, About,
+# Language and Exit are handled by main() and never reach this check.)
 NO_C_NEEDED = {"polybius", "bifid", "kasiski", "friedman_test", "ioc", "freq_analysis", "Matrix Generator",
-               "text_formatter", "keyword_alphabet", "native_tools", "compute", "help", "about", "session", "exit"}
+               "text_formatter", "keyword_alphabet", "native_tools", "compute", "session", "running_key"}
 
 
 def native_engines_built() -> bool:
@@ -704,6 +750,8 @@ def main():
                 show_help()
             elif action == 'about':
                 show_about()
+            elif action == 'language':
+                edit_language()
             elif action == 'session':
                 edit_session()
                 if session.get_ciphertext():

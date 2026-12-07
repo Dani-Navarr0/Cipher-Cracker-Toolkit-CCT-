@@ -4,27 +4,23 @@ searches run in C (native/perm.py: cct_perm_bruteforce, cct_perm_anneal)."""
 import random
 import math
 import time
-import re
-from pathlib import Path
-from collections import Counter
 from typing import Tuple, List, Dict
 
 from annealing import Fitness
 from ngram_scoring import (
-    DEFAULT_NGRAM_PATH,
-    NGRAM_DIRECTORY,
-    _NGRAM_FILES,
     add_spaces,
-    available_spacing_models,
-    load_spacing_model,
+    current_language,
     load_ngram_scores,
-    resolve_ngram_path,
+    load_spacing_model,
+    select_ngram_path,
+    select_spacing_model_path,
     text_to_codes,
 )
-from transposition_core import make_decryptor, letter_entropy
+from transposition_core import KEY_LABELS, make_decryptor, letter_entropy, order_to_keyword
+from utils.utils import calculate_ioc
 
 # ANSI Colors
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
+from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, RESET, banner
 
 TRANSPOSITION_MODES = {
     # Numbered as in the Two-Layer Solver, tool 61 (layered.TRANSPOSITION_MODES order).
@@ -35,91 +31,8 @@ TRANSPOSITION_MODES = {
 }
 
 
-def select_ngram_path() -> Path:
-    """Prompts user to select N-gram size or custom path."""
-    print(f"\n{GREY}Select N-gram Model:{RESET}")
-    sizes = sorted(_NGRAM_FILES.keys())
-    for sz in sizes:
-        default_tag = " (DEFAULT)" if sz == 5 else ""
-        filename = _NGRAM_FILES[sz]
-        print(f"  [{sz}] {sz}-gram -> {filename}{default_tag}")
-
-    other_files = []
-    if NGRAM_DIRECTORY.exists():
-        other_files = [
-            f for f in NGRAM_DIRECTORY.iterdir()
-            if f.is_file() and f.name not in _NGRAM_FILES.values()
-        ]
-
-    if other_files:
-        print("\nAdditional N-gram files found:")
-        for idx, fpath in enumerate(other_files, start=7):
-            print(f"  [{idx}] {fpath.name}")
-
-    choice = input(f"\nEnter size (2-6), file number, or custom path (default: {YELLOW}5{RESET}): ").strip()
-
-    if not choice:
-        return DEFAULT_NGRAM_PATH
-
-    if choice.isdigit():
-        val = int(choice)
-        if val in _NGRAM_FILES:
-            return resolve_ngram_path(val)
-        if 7 <= val < 7 + len(other_files):
-            return other_files[val - 7]
-
-    custom_path = Path(choice)
-    if custom_path.exists():
-        return custom_path
-
-    rel_path = NGRAM_DIRECTORY / choice
-    if rel_path.exists():
-        return rel_path
-
-    print(f"{YELLOW}File/size '{choice}' not found. Falling back to default (5-gram).{RESET}")
-    return DEFAULT_NGRAM_PATH
-
-
-def select_spacing_model_path(ngram_path: Path) -> Path:
-    models = available_spacing_models()
-    if not models:
-        raise FileNotFoundError(f"No spacing n-gram models found under {NGRAM_DIRECTORY / 'Spaces'}")
-
-    normalized_ngram_name = re.sub(r"[^a-z0-9]", "", ngram_path.name.casefold())
-    default_index = next(
-        (
-            index for index, model_path in enumerate(models)
-            if re.sub(r"[^a-z0-9]", "", model_path.parent.name.casefold()) in normalized_ngram_name
-        ),
-        0,
-    )
-
-    print(f"\n{GREY}Select spacing language:{RESET}")
-    for index, model_path in enumerate(models):
-        default_tag = " (DEFAULT)" if index == default_index else ""
-        print(f"  [{index + 1}] {model_path.parent.name}{default_tag}")
-
-    while True:
-        choice = input(f"Language number (default {default_index + 1}): ").strip()
-        if not choice:
-            return models[default_index]
-        if choice.isdigit() and 1 <= int(choice) <= len(models):
-            return models[int(choice) - 1]
-        print(f"{YELLOW}Choose a number from 1 to {len(models)}.{RESET}")
-
-
-def calculate_ioc(text: str) -> float:
-    text = ''.join(filter(str.isalpha, text.upper()))
-    n = len(text)
-    if n < 2: return 0.0
-    freqs = Counter(text)
-    numerator = sum(count * (count - 1) for count in freqs.values())
-    denominator = n * (n - 1)
-    return numerator / denominator if denominator > 0 else 0.0
-
-
 def get_factors(n: int) -> List[int]:
-    """Get all factors of n to determine valid matrix widths."""
+    """The divisors of n other than 1 and n: the widths that fill a complete rectangle."""
     factors = []
     for i in range(2, int(n**0.5) + 1):
         if n % i == 0:
@@ -270,7 +183,7 @@ def run():
         return
     length = len(ciphertext)
     static_ioc = calculate_ioc(ciphertext)
-    factors = [f for f in get_factors(length) if f < length]
+    factors = get_factors(length)
 
     print(f"\n{BLUE}Text Length:{RESET} {length} | Monogram IoC: {YELLOW}{static_ioc:.4f}{RESET}")
     if factors:
@@ -364,17 +277,19 @@ def run():
 
     all_results.sort(key=lambda x: x['score'], reverse=True)
     best = all_results[0]
-    from transposition_core import order_to_keyword
+    language = current_language().capitalize()
+    # keys above 36 columns use labels that parse_column_key cannot read back, so only the order is offered
+    key_note = (f"as a key: {order_to_keyword(best['perm'])}; tool 45's Direct decrypt accepts either"
+                if len(best['perm']) <= len(KEY_LABELS) else "tool 45's Direct decrypt accepts this order")
     print(f"\n{YELLOW}================ FINAL BEST RESULT ================{RESET}")
     print(f"Matrix Size:   {best['width']} columns x {-(-length // best['width'])} rows")
     print(f"Layout Mode:   {CYAN}{best['mode_desc']}{RESET}")
-    print(f"Read order:    {list(best['perm'])}  {GREY}(as a key: {order_to_keyword(best['perm'])}; "
-          f"tool 45's Direct decrypt accepts either){RESET}")
-    print(f"Fitness Score: {GREEN}{best['score']:.2f}{RESET} {GREY}(higher = more English){RESET}")
+    print(f"Read order:    {list(best['perm'])}  {GREY}({key_note}){RESET}")
+    print(f"Fitness Score: {GREEN}{best['score']:.2f}{RESET} {GREY}(higher = more {language}){RESET}")
     if length >= 20:
         import cipher_profile as cp
         print(f"Verdict:       {cp.judge(best['score'], cp.references(length))} "
-              f"{GREY}(against English of the same length){RESET}")
+              f"{GREY}(against {language} of the same length){RESET}")
     print(f"\nPlaintext (Raw):\n{GREEN}{best['text']}{RESET}")
     if best.get('spaced_text'):
         print(f"\nPlaintext (Spaced):\n{CYAN}{best['spaced_text']}{RESET}")

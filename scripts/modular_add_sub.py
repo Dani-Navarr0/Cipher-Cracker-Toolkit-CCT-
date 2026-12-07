@@ -1,39 +1,42 @@
 import os
-import datetime
-import re
 from utils import utils
 import attack_support
-from ngram_scoring import load_ngram_scores, score_text
+from ngram_scoring import current_language, default_ngram_path, load_ngram_scores, score_text
 from native import periodic_engine
 
-KEEP_OUTSIDE_WINDOW = 25
-
 # ANSI color codes for terminal output
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
+from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
 
 # Hardcoded path for words_alpha.txt
 WORDLIST_PATH = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
 
 def parse_input(input_text, input_format='string', custom_alphabet=None):
-    """Parse input based on the specified format and alphabet."""
+    """Parse input based on the specified format and alphabet.
+
+    string: each character's 0-based position (A=0, B=1, ...) in the custom
+    alphabet, or by default in A-Z when its upper case is one letter A-Z;
+    any other character (digit, punctuation, space, accented letter) is -1, a
+    gap shown as a space that the key skips. decimal and hex:
+    utils.parse_numbers (decimal numbers may be separated by spaces or
+    . , ; / - and dashes)."""
     if input_format == 'string':
         if custom_alphabet:
             return [custom_alphabet.find(c.upper()) if c.upper() in custom_alphabet else -1 for c in input_text]
         else:
             # Always parses to a 0-indexed value (A=0, B=1, ...)
-            return [ord(c.upper()) - ord('A') if c.isalpha() else -1 for c in input_text]
+            return [ord(u) - 65 if len(u) == 1 and 'A' <= u <= 'Z' else -1 for u in map(str.upper, input_text)]
     elif input_format == 'decimal':
-        return [int(x) for x in input_text.split() if x.strip()]
+        return utils.parse_numbers(input_text)
     elif input_format == 'hex':
-        clean_hex = re.sub(r'[^0-9A-Fa-f]', ' ', input_text)
-        return [int(x, 16) for x in clean_hex.split() if x.strip()]
+        return utils.parse_numbers(input_text, 16)
     return []
 
 def modular_operation(message_values, key, operation='add', modulus=26, base_index=0):
     """
     Perform modular addition or subtraction of the message with the key.
     Note: All internal calculations are done 0-indexed (A=0).
-    The base_index is a display concern handled elsewhere.
+    base_index only changes how print_colored_output numbers the values; it
+    is not used here.
     """
     # Letters of a text key only (a space or digit is not a shift), and the key
     # advances only on message symbols, not on the spaces kept as -1.
@@ -52,8 +55,6 @@ def modular_operation(message_values, key, operation='add', modulus=26, base_ind
         k_val = key[position % len(key)]
         position += 1
         
-        # <<< CHANGE START: Removed incorrect base_index adjustments.
-        # All calculations are now performed on the direct 0-indexed values.
         if operation == 'add':
             op_result = (m_val + k_val) % modulus
         else:  # subtract
@@ -62,19 +63,17 @@ def modular_operation(message_values, key, operation='add', modulus=26, base_ind
             
         # The result is kept 0-indexed.
         result.append(op_result)
-        # <<< CHANGE END
             
     return result
 
 def map_to_alphabet(mod_result, custom_alphabet=None, base_index=0):
-    """Map modular result to alphabet (either custom or A-Z)."""
+    """Map modular result to alphabet (either custom or A-Z). The values are
+    0-indexed; base_index is not used here."""
     result = []
     for value in mod_result:
         if value == -1:
             result.append(' ')
         else:
-            # <<< CHANGE: Removed incorrect subtraction of base_index.
-            # The 'value' is already 0-indexed and ready for mapping.
             if custom_alphabet:
                 if 0 <= value < len(custom_alphabet):
                     result.append(custom_alphabet[value])
@@ -95,7 +94,7 @@ def print_colored_output(input_data, input_format, key, mod_result, alphabet_res
         print(f"{GREY}Custom alphabet:{RESET} {custom_alphabet}")
     
     print(f"\n{RED}Modular Result (numeric):{RESET}")
-    # <<< CHANGE: Added base_index here for display purposes only.
+    # base_index is added here for display purposes only.
     print(" ".join(f"{x + base_index:3d}" if x != -1 else "   " for x in mod_result))
     
     print(f"\n{RED}Result (text):{RESET} {alphabet_result}")
@@ -103,7 +102,6 @@ def print_colored_output(input_data, input_format, key, mod_result, alphabet_res
     if ioc is not None:
         print(f"{BLUE}IoC:{RESET} {ioc:.6f}")
 
-CHUNK_WORDS = 20_000               # words per C call (one thread each)
 MAX_MODULUS = 0x10FFFF - 64          # chr(65 + value) must exist for every value below the modulus
 
 
@@ -131,9 +129,10 @@ def _modular_tables(ciphertext, operation, modulus, custom_alphabet, model):
 def brute_force_with_ioc(ciphertext, operation, modulus, base_index, custom_alphabet=None, min_ioc=0.065, max_ioc=0.07, perform_freq_analysis=False, freq_threshold=45.0):
     """Try each word in the wordlist as a key, filter by IoC.
 
-    The modular operation, the IoC and the n-gram cost of every word run in C
-    (cct_modular_dict); kept are the IoC-window hits and the
-    KEEP_OUTSIDE_WINDOW most English-like results outside it."""
+    The modular operation, the IoC and the n-gram cost (the session
+    language's model) of every word run in C (cct_modular_dict);
+    utils.word_list_attack keeps the IoC-window hits and the
+    utils.KEEP_OUTSIDE_WINDOW lowest-cost results outside it."""
     if not os.path.exists(WORDLIST_PATH):
         print(f"{RED}Error: '{WORDLIST_PATH}' not found in the current directory.{RESET}")
         return []
@@ -147,38 +146,18 @@ def brute_force_with_ioc(ciphertext, operation, modulus, base_index, custom_alph
         return []
 
     custom_alphabet = custom_alphabet or None
-    model = load_ngram_scores()
-    total_words = len(words)
+    model = load_ngram_scores(default_ngram_path())
     tables = _modular_tables(ciphertext, operation, modulus, custom_alphabet, model)
     message = [-1 if value == -1 else value % modulus for value in ciphertext]
 
-    print(f"\n{YELLOW}Starting brute force with {total_words} words (C engine)...{RESET}")
-    print(f"\n-{GREY}IoC filter range: {min_ioc} to {max_ioc} (plus the {KEEP_OUTSIDE_WINDOW} most English-like "
-          f"results outside it; ranked by n-gram cost){RESET}")
+    print(f"\n{YELLOW}Starting brute force with {len(words)} words (C engine)...{RESET}")
+    print(f"\n-{GREY}IoC filter range: {min_ioc} to {max_ioc} (plus the {utils.KEEP_OUTSIDE_WINDOW} most "
+          f"{current_language().capitalize()}-like results outside it; ranked by n-gram cost){RESET}")
     print(f"-{GREY}Modular {operation} with modulus {modulus} (Base index: {base_index}){RESET}")
     if custom_alphabet:
         print(f"-{GREY}Using custom alphabet: {custom_alphabet}{RESET}")
     if perform_freq_analysis:
         print(f"-{GREY}Frequency analysis will be performed (threshold: {freq_threshold}){RESET}")
-
-    chunks = [(first, min(CHUNK_WORDS, total_words - first)) for first in range(0, total_words, CHUNK_WORDS)]
-    parts = attack_support.parallel_chunks(
-        lambda chunk: periodic_engine.modular_dict(message, tables, keys, chunk[0], chunk[1], model, min_ioc, max_ioc,
-                                                   KEEP_OUTSIDE_WINDOW),
-        chunks, lambda done, total: print(f"{GREY}Progress: {RED}{done}{RESET}/{YELLOW}{total}{RESET} parts "
-                                          f"checked...{RESET}", end='\r'))
-    window, outside, checked = [], [], 0
-    for (first, count), part in zip(chunks, parts):
-        if part is not None:
-            window += part[0]
-            outside += part[1]
-            checked += count
-    window.sort()
-    # The most English-like outside the window over all chunks (later word wins a tie, as before).
-    outside = sorted(outside, key=lambda row: (row[1], -row[0]))[:KEEP_OUTSIDE_WINDOW]
-    outside.sort(key=lambda row: (row[1], row[0]))
-
-    print(f"{GREY}Completed! {checked} words checked.{RESET}                ")
 
     def text_for(test_word):
         if custom_alphabet:
@@ -188,29 +167,10 @@ def brute_force_with_ioc(ciphertext, operation, modulus, base_index, custom_alph
         return map_to_alphabet(modular_operation(ciphertext, key, operation, modulus, base_index), custom_alphabet,
                                base_index)
 
-    results, costs = [], {}
-    for index, cost, ioc in window:
-        test_word = words[index]
-        costs[test_word] = cost
-        result_text = text_for(test_word)
-        if perform_freq_analysis:
-            freq_analysis, likeness_score = utils.analyze_frequency(result_text)
-            if likeness_score <= freq_threshold:
-                results.append((test_word, "Modular", result_text, ioc, freq_analysis, likeness_score))
-        else:
-            results.append((test_word, "Modular", result_text, ioc, "", float('inf')))
-    for index, cost, ioc in outside:
-        test_word = words[index]
-        costs[test_word] = cost
-        results.append((test_word, "Modular", text_for(test_word), ioc, "", float('inf')))
-
-    # Frequency-analysis score first if requested, then n-gram cost (lower = more English).
-    if perform_freq_analysis:
-        results.sort(key=lambda x: (x[5], costs.get(x[0], 255)))
-    else:
-        results.sort(key=lambda x: costs.get(x[0], 255))
-
-    return results
+    return utils.word_list_attack(
+        words, lambda first, count: periodic_engine.modular_dict(message, tables, keys, first, count, model, min_ioc,
+                                                                 max_ioc, utils.KEEP_OUTSIDE_WINDOW),
+        text_for, "Modular", perform_freq_analysis, freq_threshold)
 
 def run():
     banner("Modular Add / Subtract", "Combine text with a key by modular arithmetic")
@@ -252,7 +212,7 @@ def run():
             input_data = input(f"{GREY}Enter the text: {RESET}")
         elif input_format == '2':
             input_format = 'decimal'
-            input_data = input(f"{GREY}Enter the decimal values (space-separated): {RESET}")
+            input_data = input(f"{GREY}Enter the decimal values (separated by spaces or . , ; / -): {RESET}")
         elif input_format == '3':
             input_format = 'hex'
             input_data = input(f"{GREY}Enter the hex values (space-separated): {RESET}")
@@ -271,14 +231,14 @@ def run():
                 print(f"{RED}Error: No valid input data found or characters not in alphabet.{RESET}")
                 return
             
-            # Convert key to values if using custom alphabet
-            if custom_alphabet and input_format == 'string':
+            # With a custom alphabet the key letters are positions in it (as in the brute force), for every input format
+            if custom_alphabet:
                 key_values = [custom_alphabet.find(c.upper()) if c.upper() in custom_alphabet else -1 for c in key]
                 if -1 in key_values:
                     print(f"{RED}Warning: Some key characters are not in the custom alphabet.{RESET}")
-                mod_result = modular_operation(input_values, key_values, operation, modulus, base_index)
             else:
-                mod_result = modular_operation(input_values, key, operation, modulus, base_index)
+                key_values = key
+            mod_result = modular_operation(input_values, key_values, operation, modulus, base_index)
             
             # Map to alphabet
             alphabet_result = map_to_alphabet(mod_result, custom_alphabet, base_index)
@@ -310,7 +270,7 @@ def run():
                     filename = "modular_result.txt"
                     
                 try:
-                    with open(filename, 'w') as f:
+                    with open(filename, 'w', encoding='utf-8') as f:
                         f.write(result_str)
                     print(f"{GREEN}Result saved to '{filename}'.{RESET}")
                 except Exception as e:
@@ -321,12 +281,7 @@ def run():
             if verify_option == 'y':
                 # Apply opposite operation
                 reverse_op = 'subtract' if operation == 'add' else 'add'
-                
-                # Convert key to values if using custom alphabet
-                if custom_alphabet and input_format == 'string':
-                    reverse_result = modular_operation(mod_result, key_values, reverse_op, modulus, base_index)
-                else:
-                    reverse_result = modular_operation(mod_result, key, reverse_op, modulus, base_index)
+                reverse_result = modular_operation(mod_result, key_values, reverse_op, modulus, base_index)
                 
                 # Map back to original alphabet
                 reverse_text = map_to_alphabet(reverse_result, custom_alphabet, base_index)
@@ -336,10 +291,8 @@ def run():
                 print(f"{GREY}After Reverse Operation:{RESET} {reverse_text}")
                 
                 if input_format == 'string':
-                    # Compare handling non-alphabet characters
-                    orig_text = ''.join(c if custom_alphabet is None or c.upper() in custom_alphabet else ' ' 
-                                    for c in input_data.upper())
-                    if reverse_text.replace(' ', '') == orig_text.replace(' ', ''):
+                    # The input as the operation read it: its alphabet letters, other characters as spaces
+                    if reverse_text == map_to_alphabet(input_values, custom_alphabet, base_index):
                         print(f"{GREEN}VERIFIED: Reverse operation produced original text.{RESET}")
                     else:
                         print(f"{RED}WARNING: Reverse operation did not reproduce original text.{RESET}")
@@ -361,7 +314,7 @@ def run():
             ciphertext_input = input(f"{GREY}Enter the ciphertext to crack: {RESET}")
         elif input_format == '2':
             input_format = 'decimal'
-            ciphertext_input = input(f"{GREY}Enter the decimal values (space-separated): {RESET}")
+            ciphertext_input = input(f"{GREY}Enter the decimal values (separated by spaces or . , ; / -): {RESET}")
         elif input_format == '3':
             input_format = 'hex'
             ciphertext_input = input(f"{GREY}Enter the hex values (space-separated): {RESET}")
@@ -438,10 +391,10 @@ def run():
                 # Ask to save results to a file
                 save_option = input(f"\n{GREY}Save results to a file? (y/n): {RESET}").lower()
                 if save_option == 'y':
-                    filename = input(f"{GREY}Enter filename (default: xor_results.txt): {RESET}")
+                    filename = input(f"{GREY}Enter filename (default: modular_results.txt): {RESET}")
                     if not filename.strip():
-                        filename = "xor_results.txt"
-                    utils.save_to_file_mod(results, filename)
+                        filename = "modular_results.txt"
+                    utils.save_to_file(results, filename, "Modular Cipher Results")
             else:
                 print(f"\n{RED}No matches found within the specified criteria.{RESET}")
         except Exception as e:

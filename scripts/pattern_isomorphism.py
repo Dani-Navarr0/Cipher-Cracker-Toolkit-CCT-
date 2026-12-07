@@ -7,17 +7,35 @@ look on 3-grams, since the word list has no frequencies and includes many rare
 words. The pattern matching, the word scores and the beam search run in C
 (native/screens_pattern.c); the annealer runs come from the C layered engine
 (two_layer.solve_job).
+
+The cipher symbols can be letters, digits, signs or whole numbers (read by
+symbols.tokenize); whitespace separates the words. The C search and the
+annealer work on 26 cipher letters, so a text of at most 26 distinct symbols
+is given to them with the k-th symbol of its alphabet written as the k-th
+letter A-Z (a text of plain letters keeps its own letters), and the solution
+is shown per symbol. More than 26 symbols cannot be a one-to-one key: that is
+a homophonic substitution (tool 13).
+
+The word list (data/words_alpha.txt), the short words below and the 3-gram
+word scores are English whatever the session language; the annealer runs and
+the n-gram ranking use the session language's model.
 """
 import os
 import re
+from dataclasses import replace
 from functools import lru_cache
 
+import symbols as sy
+from ngram_scoring import current_language, default_ngram_path, text_to_codes
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner
 
 dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
 # Words shorter than 3 letters have no 3-gram score: these score 120, others 60.
 SHORT_COMMON = ("A", "I", "AN", "AS", "AT", "BE", "BY", "DO", "GO", "HE", "IF", "IN", "IS", "IT",
                 "ME", "MY", "NO", "OF", "ON", "OR", "SO", "TO", "UP", "US", "WE")
+MAX_SYMBOLS = 26            # one-to-one key: at most one cipher symbol per letter
+_SPACE = re.compile(r"\s")  # the characters str.split() splits on
+_WIDE_GAP = re.compile(r"\s\s|[\n\r]|[^\s.,;:]")  # a word break between numbers written apart
 
 
 def get_word_pattern(word):
@@ -35,7 +53,7 @@ def get_word_pattern(word):
 def load_dictionary():
     """The word list as a native.screens.PatternDictionary: A-Z words only
     (entries with other characters are left out), each word once, 'A' and 'I'
-    the only one-letter words; every word scored on 3-grams in C."""
+    the only one-letter words; every word scored on English 3-grams in C."""
     import native
     from native.screens import PatternDictionary
     from ngram_scoring import load_ngram_scores, resolve_ngram_path
@@ -83,36 +101,33 @@ def word_share(decoded_words):
 
 def anneal_candidates(cipher_words, runs=4, steps=400_000):
     """Mappings from the substitution annealer (ignores word boundaries; robust
-    on short texts), run in parallel. Returns a list of cipher->plain dicts."""
+    on short texts) on the session language's n-gram model, run in parallel.
+    Cipher words are A-Z. Returns a list of cipher->plain dicts."""
     import random
     from concurrent.futures import ProcessPoolExecutor
-    from ngram_scoring import DEFAULT_NGRAM_PATH, text_to_codes
-    from two_layer import solve_job
-    cipher = text_to_codes("".join(cipher_words))
-    jobs = [{'cipher': cipher, 'encryption': [("sub", None)], 'iterations': steps, 'ngram_path': str(DEFAULT_NGRAM_PATH),
-             'entropy_weight': 0.5, 'seed': random.randrange(2 ** 32), 'label': 'substitution'} for _ in range(runs)]
+
     import compute
+    from two_layer import solve_job
+    joined = "".join(cipher_words).upper()
+    cipher, ngram_path = text_to_codes(joined), str(default_ngram_path())
+    jobs = [{'cipher': cipher, 'encryption': [("sub", None)], 'iterations': steps, 'ngram_path': ngram_path,
+             'entropy_weight': 0.5, 'seed': random.randrange(2 ** 32), 'label': 'substitution'} for _ in range(runs)]
     with ProcessPoolExecutor(max_workers=compute.workers(runs)) as pool:
         results = list(pool.map(solve_job, jobs))
-    joined = "".join(cipher_words)
-    mappings = []
-    for result in results:
-        mapping = {}
-        for c, p in zip(joined, result['plaintext']):
-            mapping[c] = p
-        mappings.append(mapping)
-    return mappings
+    return [dict(zip(joined, result['plaintext'])) for result in results]
 
 
 def best_solutions(cipher_words, use_annealing=True):
-    """Joint word-pattern mappings plus annealer mappings, ranked by the share
-    of dictionary words, then by n-gram fitness. List of (share, text, mapping)."""
+    """Joint word-pattern mappings plus annealer mappings, best first: list of
+    (share, text, mapping), share = the share of letters in dictionary words.
+    Session language English: ranked by that share, then by n-gram fitness.
+    Another language: the word list is English, so the ranking is by the
+    n-gram fitness of the session language's model alone."""
     import cipher_profile as cp
-    from ngram_scoring import text_to_codes
     mappings = [mapping for _, mapping in solve(cipher_words)[:20]]
     if use_annealing:
         mappings += anneal_candidates(cipher_words)
-    fitness = cp.fitness_function()
+    fitness = cp.fitness_function(str(default_ngram_path()))
     ranked, seen = [], set()
     for mapping in mappings:
         decoded = [decode(w, mapping) for w in cipher_words]
@@ -121,28 +136,116 @@ def best_solutions(cipher_words, use_annealing=True):
             continue
         seen.add(text)
         ranked.append((word_share(decoded), fitness(text_to_codes(text)), text, mapping))
-    ranked.sort(key=lambda entry: (-entry[0], -entry[1]))
+    if current_language() == "english":
+        ranked.sort(key=lambda entry: (-entry[0], -entry[1]))
+    else:
+        ranked.sort(key=lambda entry: -entry[1])
     return [(share, text, mapping) for share, _, text, mapping in ranked]
+
+
+# ------------------------------------------------------------------ cipher symbols
+
+def read_words(text, digits="auto", case_sensitive=False, letters_only=False, keep_accents=False, ignore=""):
+    """The ciphertext as cipher symbols (symbols.tokenize, with the reading
+    options of symbols.READING_DEFAULTS) with a word break wherever whitespace
+    separates two symbols. As the tool always read words, other separators
+    inside a word (an apostrophe, a hyphen, a period between numbers) are
+    dropped without splitting it. When every symbol stands alone (numbers
+    written apart), only wide gaps break words: two spaces, a line break, or a
+    separator other than . , ; : (for example ' / '). Returns symbols.Tokens;
+    ValueError for more than 256 distinct symbols."""
+    tokens = sy.tokenize(text, digits=digits, case_sensitive=case_sensitive, keep_accents=keep_accents,
+                         ignore=ignore, letters_only=letters_only)
+    raw, spans = tokens.raw, tokens.spans
+    starts = tuple(i for i in range(len(spans)) if i == 0 or _SPACE.search(raw, spans[i - 1][1], spans[i][0]))
+    if not tokens.is_letters() and len(spans) > 2 and len(starts) == len(spans):
+        wide = tuple(i for i in range(len(spans)) if i == 0 or _WIDE_GAP.search(raw, spans[i - 1][1], spans[i][0]))
+        if 1 < len(wide) < len(spans):
+            starts = wide
+    return replace(tokens, word_starts=starts)
+
+
+def cipher_words(tokens):
+    """(words, symbol_of): the words of ``tokens`` written in A-Z for the C
+    search and the annealer, and {letter: the cipher symbol it stands for}. A
+    text of A-Z letters keeps its own letters; any other text of at most 26
+    distinct symbols is written with the k-th symbol of tokens.alphabet as the
+    k-th letter. ValueError for more than 26 symbols."""
+    if tokens.is_letters():
+        letters = "".join(tokens.alphabet)
+    elif tokens.size <= MAX_SYMBOLS:
+        letters = sy.ALPHABET[:tokens.size]
+    else:
+        raise ValueError(f"{tokens.size} distinct symbols: a one-to-one key has at most {MAX_SYMBOLS}")
+    table = bytes.maketrans(bytes(range(tokens.size)), letters.encode("ascii"))
+    return [word.translate(table).decode("ascii") for word in tokens.words()], dict(zip(letters, tokens.alphabet))
+
+
+def symbol_key(mapping, symbol_of):
+    """{cipher symbol: plaintext letter} of a mapping found on cipher_words()."""
+    return {symbol_of[letter]: plain for letter, plain in mapping.items()}
+
+
+def lay_over(tokens, key):
+    """The plaintext in the ciphertext's own layout: every symbol replaced by
+    its letter in ``key`` ('?' where nothing fixed it)."""
+    return tokens.lay_over("".join(key.get(symbol, "?") for symbol in tokens.symbols))
+
+
+def format_key(alphabet, key):
+    """Every cipher symbol of ``alphabet`` above its plaintext letter in ``key``
+    ('?' = nothing fixed it); symbols longer than one character are spaced."""
+    width = max(map(len, alphabet), default=1)
+    gap = "" if width == 1 else " "
+    cipher = gap.join(symbol.rjust(width) for symbol in alphabet)
+    plain = gap.join(key.get(symbol, "?").rjust(width) for symbol in alphabet)
+    return f"  {GREY}Cipher {cipher}{RESET}\n  {GREY}Plain  {RESET}{YELLOW}{plain}{RESET}"
+
+
+def choose_reading(text):
+    """Tokens of the ciphertext (read_words): a text of plain letters is read
+    as before, with no question; any other reading is shown and can be changed
+    (symbols.choose_reading). Past 256 distinct symbols the first reading falls
+    back to one symbol per digit, then to letters only."""
+    return sy.choose_reading(lambda **options: read_words(text, **options),
+                             fallbacks=({"digits": "chars"}, {"letters_only": True}))[1]
 
 
 def run():
     banner("Word Pattern Isomorphism", "Substitution with word boundaries: match word shapes, then solve all words jointly")
 
-    ciphertext = input(f"{GREY}Enter ciphertext (MUST contain spaces): {RESET}").upper()
-    words = [w for w in (re.sub(r"[^A-Z]", "", part) for part in ciphertext.split()) if w]
-    if len(words) < 2:
+    tokens = choose_reading(input(f"{GREY}Enter ciphertext (MUST contain spaces): {RESET}"))
+    if len(tokens.words()) < 2:
         print(f"{RED}Need a ciphertext with word spaces (at least two words).{RESET}")
         return
+    if not tokens.is_letters() and len(tokens.words()) == len(tokens):
+        print(f"{RED}Every symbol stands alone (numbers written apart), so there are no word shapes to match. "
+              f"Separate the words with ' / ', two spaces or line breaks, or use 11 Caesar (numbers mode) "
+              f"or 13 Substitution Solver.{RESET}")
+        return
+    if tokens.size > MAX_SYMBOLS:
+        print(f"{RED}{tokens.size} distinct symbols, more than the 26 letters: the key must be homophonic "
+              f"(several symbols per letter), and word patterns need one symbol per letter. "
+              f"Use 13 Substitution Solver (homophonic key).{RESET}")
+        return
+    words, symbol_of = cipher_words(tokens)
+    letters = tokens.is_letters()
+    language = current_language().capitalize()
+    if language != "English":
+        print(f"{YELLOW}Session language: {language}. This tool's word list and 3-gram word scores are English, "
+              f"so the pattern matches and the dictionary-word share are for English words; the annealer runs "
+              f"and the ranking use the {language} n-gram model.{RESET}")
 
     import native
     native.require()
     print(f"\n{YELLOW}Loading the dictionary...{RESET}")
     load_dictionary()
 
+    joiner = "" if all(len(symbol) == 1 for symbol in tokens.alphabet) else "."
     print(f"\n{BOLD}Pattern matches, longest words first{RESET} {GREY}(most English-looking first){RESET}")
-    for word in sorted(set(words), key=len, reverse=True)[:6]:
+    for word in sorted(dict.fromkeys(words), key=len, reverse=True)[:6]:
         total, matches = candidates_for(word, 10)
-        print(f"  {GREEN}{word}{RESET} ({get_word_pattern(word)}): "
+        print(f"  {GREEN}{joiner.join(symbol_of[letter] for letter in word)}{RESET} ({get_word_pattern(word)}): "
               + (f"{YELLOW}{', '.join(matches)}{RESET}{GREY}{f' ... ({total} in all)' if total > 10 else ''}{RESET}"
                  if matches else f"{RED}no dictionary word has this pattern (a name?){RESET}"))
 
@@ -152,15 +255,18 @@ def run():
     if not solutions:
         print(f"{RED}No consistent mapping found.{RESET}")
         return
-    print(f"\n{BOLD}Best solutions{RESET} {GREY}(ranked by the share of letters in dictionary words; "
-          f"'?' = a letter nothing fixed){RESET}")
+    ranking = ("ranked by the share of letters in dictionary words" if language == "English" else
+               f"ranked by {language} n-gram fitness; the share is of letters in English dictionary words")
+    print(f"\n{BOLD}Best solutions{RESET} {GREY}({ranking}; "
+          f"'?' = a {'letter' if letters else 'symbol'} nothing fixed){RESET}")
     for rank, (share, text, mapping) in enumerate(solutions[:3], start=1):
-        print(f"  {rank}. {share:4.0%} dictionary words  {CYAN}{text}{RESET}")
+        shown = text if letters else lay_over(tokens, symbol_key(mapping, symbol_of))
+        print(f"  {rank}. {share:4.0%} dictionary words  {CYAN}{shown}{RESET}")
     best = solutions[0][2]
-    key = "".join(best.get(ch, "?") for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-    print(f"\n  {GREY}Cipher ABCDEFGHIJKLMNOPQRSTUVWXYZ{RESET}\n  {GREY}Plain  {RESET}{YELLOW}{key}{RESET}")
-    print(f"\n{GREY}Partial or odd words? Use the mapping as a start in 31 Annealing: Substitution, or remove "
-          f"proper names from the text and run again.{RESET}")
+    print("\n" + (format_key(sy.ALPHABET, best) if letters else
+                  format_key(tokens.alphabet, symbol_key(best, symbol_of))))
+    print(f"\n{GREY}Partial or odd words? Remove proper names from the text and run again, or try "
+          f"13 Substitution Solver (it scores the text without the word breaks).{RESET}")
 
 
 if __name__ == "__main__":

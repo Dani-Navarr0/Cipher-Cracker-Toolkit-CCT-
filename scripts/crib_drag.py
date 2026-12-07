@@ -5,9 +5,11 @@ the key fragment it implies at every position.
 * Beaufort:          key = C + P   (P = K - C)
 * Variant Beaufort:  key = P - C
 
-Positions are ranked by how English the key fragment looks (n-gram score),
-which is how a running key (a book text) or a word key shows up. A fragment
-that repeats itself with a short period points to a periodic key of that length.
+Positions are ranked by how much the key fragment looks like text of the
+session language (n-gram score: English 3-grams, or the language's 5-gram
+model), which is how a running key (a book text) or a word key shows up. A
+fragment that repeats itself with a short period points to a periodic key of
+that length.
 """
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option
 
@@ -33,19 +35,29 @@ def self_period(fragment, min_confirmations=2):
     return None
 
 
-def drag(ciphertext, crib, variants=tuple(VARIANTS)):
+def scoring_model():
+    """The model key fragments are ranked with: English 3-grams, or the
+    session language's model (ngram_scoring.default_ngram_path(3))."""
+    from ngram_scoring import default_ngram_path, load_ngram_scores
+    return load_ngram_scores(default_ngram_path(3))
+
+
+def drag(ciphertext, crib, variants=tuple(VARIANTS), model=None):
     """Every position and variant: (score, position, variant, fragment, period).
-    Higher score = the fragment looks more like English text."""
-    from ngram_scoring import load_ngram_scores, resolve_ngram_path, ngram_total, text_to_codes
-    model = load_ngram_scores(resolve_ngram_path(3))
+    Higher score = the fragment looks more like text of the model's language
+    (``model``: an n-gram model, default scoring_model()); a fragment shorter
+    than the model's n-gram size scores 0."""
+    from ngram_scoring import ngram_total, text_to_codes
+    model = model or scoring_model()
+    scores, size = model.scores, model.size
     rows = []
     for position in range(len(ciphertext) - len(crib) + 1):
         piece = ciphertext[position:position + len(crib)]
         for variant in variants:
             fragment = key_fragment(piece, crib, variant)
             codes = text_to_codes(fragment)
-            windows = len(codes) - model.size + 1
-            score = ngram_total(codes, model.scores, model.size) / windows if windows > 0 else 0.0
+            windows = len(codes) - size + 1
+            score = ngram_total(codes, scores, size) / windows if windows > 0 else 0.0
             rows.append((score, position, variant, fragment, self_period(fragment)))
     rows.sort(key=lambda row: -row[0])
     return rows
@@ -65,8 +77,14 @@ def run():
     choice = input("Select (Enter = 1): ").strip()
     variants = {"2": ("vigenere",), "3": ("beaufort",)}.get(choice, tuple(VARIANTS))
 
-    rows = drag(ciphertext, crib, variants)
-    print(f"\n{BOLD}Most English-looking key fragments{RESET} {GREY}({len(rows):,} position/variant pairs; "
+    from ngram_scoring import current_language
+    model = scoring_model()
+    rows = drag(ciphertext, crib, variants, model)
+    language = current_language().capitalize()
+    if len(crib) < model.size:
+        print(f"{YELLOW}A crib shorter than {model.size} letters cannot be ranked with the {language} "
+              f"{model.size}-gram model: the fragments are listed in position order.{RESET}")
+    print(f"\n{BOLD}Most {language}-looking key fragments{RESET} {GREY}({len(rows):,} position/variant pairs; "
           f"positions are 1-indexed){RESET}")
     print(f"{'Pos':>5}  {'Variant':<17} {'Key fragment':<{max(14, len(crib) + 2)}} Note")
     for score, position, variant, fragment, period in rows[:15]:

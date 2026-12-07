@@ -2,11 +2,15 @@
 attack pathways (which tools to open, with what settings), instant attacks,
 and optional hill-climbing with the Two-Layer annealing engine.
 
+The ciphertext may be written with letters, digits, signs or whole numbers
+(see cipher_profile.prepare for how a text is read), and the references,
+verdicts and word spacing follow the session language (English unless
+another language is set).
+
 The statistics and decision rules live in ``cipher_profile``; this module is
 the interactive front end.
 """
 import importlib
-import os
 import random
 import re
 import time
@@ -15,16 +19,15 @@ from datetime import datetime
 
 import cipher_profile as cp
 import session
+import symbols as sy
 from layered import ALPHABET, TranspositionLayer
 from ngram_scoring import (
-    DEFAULT_NGRAM_PATH, add_spaces, available_spacing_models, codes_to_text, load_spacing_model,
+    add_spaces, available_spacing_models, codes_to_text, current_language, default_ngram_path, load_spacing_model,
 )
-from theme import BLUE, BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option, rule, width
+from theme import BLUE, BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner, option, rule, strip_ansi, width
 from two_layer import ask_int, describe_combo, measure_step_time, solve_job
 
-NGRAM_PATH = str(DEFAULT_NGRAM_PATH)
 STRENGTH_COLOURS = {"solved": GREEN, "strong": GREEN, "possible": YELLOW, "long shot": GREY}
-_ANSI = re.compile(r"\033\[[0-9;?]*[A-Za-z]")
 
 
 class Report:
@@ -42,7 +45,7 @@ class Report:
         self(f"{GREY}{'─' * width()}{RESET}")
 
     def plain(self) -> str:
-        return "\n".join(_ANSI.sub("", line) for line in self.lines) + "\n"
+        return "\n".join(strip_ansi(line) for line in self.lines) + "\n"
 
 
 def wrap(text, indent="    ", first=""):
@@ -60,6 +63,15 @@ def wrap(text, indent="    ", first=""):
     return "\n".join((first if i == 0 and first else indent) + l for i, l in enumerate(lines))
 
 
+def verdict_colour(verdict):
+    return GREEN if verdict.startswith("reads") else YELLOW if verdict.startswith("partly") else GREY
+
+
+def unit(p: cp.Profile) -> str:
+    """What the analysed codes count: 'letters' or 'symbols'."""
+    return "symbols" if p.prepared.kind == "symbols" else "letters"
+
+
 # ------------------------------------------------------------------ input
 
 def ask_ciphertext():
@@ -70,6 +82,31 @@ def ask_ciphertext():
         if input("Analyze it? ([Y]/n): ").strip().lower() != "n":
             return current
     return session.read_text()
+
+
+def other_reading(p: cp.Profile):
+    """(reading, menu label) of the other way to read the analysed text, or None:
+    the digits and signs as cipher symbols when they were left out, or the
+    reading from before symbols were supported (the letters alone, or a
+    regrouping) when every symbol was read and that reading is long enough."""
+    prepared = p.prepared
+    if prepared.kind == "letters" and prepared.ignored:
+        return "symbols", f"Read the {prepared.ignored} digit/sign character(s) as cipher symbols"
+    if prepared.kind == "symbols":
+        before = cp.prepare(prepared.tokens.raw, "letters")
+        if len(before.codes) >= cp.MIN_LETTERS:
+            return "letters", ("Analyze the regrouped reading, as before (the other symbols left out)"
+                               if before.kind == "regrouped" else
+                               "Analyze the letters only (digits and signs left out, as before)")
+    return None
+
+
+def relabelled_letters(p: cp.Profile):
+    """The letters the analysis used, when they are not the text's own letters
+    (regrouped or relabelled symbols), else None."""
+    if p.prepared.kind == "letters" or p.prepared.alphabet_size > 26:
+        return None
+    return codes_to_text(p.prepared.codes)
 
 
 # ------------------------------------------------------------------ blind test ciphers
@@ -91,10 +128,11 @@ def _substitute(rng, codes):
 
 
 def make_blind_test(length):
-    """A random English passage under a randomly chosen cipher. Returns
-    (ciphertext, description) - the description is shown only on request."""
+    """A random passage of the session language (English unless another is
+    set) under a randomly chosen cipher. Returns (ciphertext, description) -
+    the description is shown only on request."""
     rng = random.Random()
-    corpus = cp.english_corpus()
+    corpus = cp.reference_corpus()
     start = rng.randrange(0, len(corpus) - length)
     plain = corpus[start:start + length]
     kind = rng.choice(["caesar", "affine", "substitution", "columnar", "rail", "vigenere", "beaufort",
@@ -145,53 +183,91 @@ def make_blind_test(length):
 
 def show_statistics(p: cp.Profile, out: Report):
     s, r, n = p.stats, p.refs, p.length
+    lang = cp.language_name(p.language)
+    prepared = p.prepared
+    symbols = prepared.kind == "symbols"
     out.section("1. What the text looks like")
-    for note in p.prepared.notes:
+    for note in prepared.notes:
         out(wrap(note, "  ", "  "))
-    if p.prepared.regrouped:
-        out(wrap(f"{CYAN}{p.prepared.regrouped}{RESET}", "  ", "  "))
-    preview = codes_to_text(p.prepared.codes)
-    out(f"  Letters: {YELLOW}{n}{RESET}   distinct: {YELLOW}{s['distinct']}{RESET}"
-        f"{f'   missing: {YELLOW}' + s['missing'] + RESET if s['missing'] else ''}")
+    if prepared.regrouped:
+        out(wrap(f"{CYAN}{prepared.regrouped}{RESET}", "  ", "  "))
+    if prepared.mapping:
+        out(wrap(f"{CYAN}{prepared.mapping}{RESET}", "  ", "  "))
+    if symbols:
+        out(f"  Symbols: {YELLOW}{n}{RESET}   distinct: {YELLOW}{s['distinct']}{RESET}")
+        out(wrap("Most frequent: " + ", ".join(f"{symbol} {count}x"
+                                               for symbol, count in sy.symbol_counts(prepared.tokens)[:15]),
+                 "  ", "  "))
+    else:
+        out(f"  Letters: {YELLOW}{n}{RESET}   distinct: {YELLOW}{s['distinct']}{RESET}"
+            f"{f'   missing: {YELLOW}' + s['missing'] + RESET if s['missing'] else ''}")
+    preview = codes_to_text(prepared.codes) if prepared.alphabet_size <= 26 else " ".join(prepared.tokens.symbols)
     factors = cp.divisors(n, 2, n)
     out(f"  Length factors: {YELLOW}{', '.join(map(str, factors)) or 'none (prime)'}{RESET}"
         f"   {GREY}(grid widths that fill a complete rectangle){RESET}")
     out(f"  {GREY}{preview[:width() - 4]}{'...' if len(preview) > width() - 4 else ''}{RESET}")
 
-    out.section(f"2. Letter statistics vs {n}-letter references")
-    out(f"  {GREY}Each value is compared with {cp.REFERENCE_SAMPLES} English passages of the same length, random "
-        f"letters, and shuffled English.{RESET}")
-    header = f"  {'Statistic':<22}{'Value':>9}  {'English (2nd-98th pct)':>24}  {'Other reference':>22}"
+    if prepared.alphabet_size > 26:
+        k, english_ioc = s['distinct'], r['english_ioc']
+        out.section(f"2. Symbol statistics ({n} symbols)")
+        out(f"  Index of coincidence over the {k} symbols: {YELLOW}{s['ioc']:.4f}{RESET}")
+        out(wrap(f"{GREY}Uniformly random symbols give 1/{k} = {1 / k:.4f} on average; {n}-letter {lang} gives "
+                 f"{english_ioc.quantile(cp.LOW_Q):.4f}-{english_ioc.quantile(cp.HIGH_Q):.4f} (2nd-98th percentile). "
+                 f"A simple substitution keeps the plaintext's IoC; a homophonic key lowers it towards 1/K.{RESET}",
+                 "  ", "  "))
+        out.section("3. Periodicity (polyalphabetic key length)")
+        out(f"  {GREY}Not measured: the column counts take at most 26 distinct symbols.{RESET}")
+        return
+
+    noun, things = ("symbol", "symbols") if symbols else ("letter", "letters")
+    out.section(f"2. {noun.capitalize()} statistics vs {n}-letter references")
+    out(f"  {GREY}Each value is compared with {cp.REFERENCE_SAMPLES} {lang} passages of the same length, random "
+        f"letters, and shuffled {lang}.{RESET}")
+    header = f"  {'Statistic':<22}{'Value':>9}  {lang + ' (2nd-98th pct)':>24}  {'Other reference':>22}"
     out(f"{BOLD}{header}{RESET}")
 
     def row(name, value, english, other, fmt):
         out(f"  {name:<22}{YELLOW}{value:>9{fmt}}{RESET}  "
             f"{english.quantile(cp.LOW_Q):>11{fmt}} - {english.quantile(cp.HIGH_Q):<10{fmt}}  {GREY}{other:>22}{RESET}")
 
-    row("Index of coincidence", s['ioc'], r['english_ioc'], f"random 98th {r['random_ioc'].quantile(cp.HIGH_Q):.4f}", ".4f")
-    row("Chi-sq vs English", s['chi'], r['english_chi'], "lower = English letters", ".0f")
+    random_ioc = (f"random 1/{s['distinct']} = {1 / s['distinct']:.4f}" if symbols
+                  else f"random 98th {r['random_ioc'].quantile(cp.HIGH_Q):.4f}")
+    row("Index of coincidence", s['ioc'], r['english_ioc'], random_ioc, ".4f")
+    if not symbols:
+        row(f"Chi-sq vs {lang}", s['chi'], r['english_chi'], f"lower = {lang} letters", ".0f")
     row("Adjacent-pair structure", s['adjacency'], r['english_adjacency'],
         f"shuffled 98th {r['shuffled_adjacency'].quantile(cp.HIGH_Q):.2f}", ".2f")
-    row("N-gram fitness", max(s['fitness'], s['fitness_reversed']), r['english_fitness'],
-        f"shuffled 98th {r['shuffled_fitness'].quantile(cp.HIGH_Q):.1f}", ".1f")
+    if symbols:
+        out(f"  {GREY}Chi-squared and n-gram fitness need the real letters: not measured for symbols.{RESET}")
+    else:
+        row("N-gram fitness", max(s['fitness'], s['fitness_reversed']), r['english_fitness'],
+            f"shuffled 98th {r['shuffled_fitness'].quantile(cp.HIGH_Q):.1f}", ".1f")
     f = p.flags
     readings = []
-    readings.append("letter counts look English-like (substitution and/or transposition)" if f['counts_kept']
-                    else "letter frequencies are flattened like random letters" if f['ioc_random']
-                    else "letter frequencies are partly flattened (polyalphabetic, digraphic or fractionated)")
-    if f['counts_kept']:
-        readings.append("the letters are English letters" if f['letters_english'] else "the letters are disguised")
-        readings.append("adjacent letters keep English structure" if f['order_english']
-                        else "adjacent letters are as independent as shuffled text" if f['order_scrambled']
-                        else "adjacent-letter structure is in between (inconclusive)")
+    if f['few_symbols']:
+        readings.append(f"fewer distinct symbols than 98% of {lang} passages of this length use, so one symbol per "
+                        f"letter is unlikely")
+    else:
+        readings.append(f"{noun} counts look {lang}-like (substitution and/or transposition)" if f['counts_kept']
+                        else f"{noun} frequencies are flattened like random {things}" if f['ioc_random']
+                        else f"{noun} frequencies are partly flattened ("
+                             + ("homophonic or polyalphabetic)" if symbols
+                                else "polyalphabetic, digraphic or fractionated)"))
+        if f['counts_kept']:
+            if not symbols:
+                readings.append(f"the letters are {lang} letters" if f['letters_english']
+                                else "the letters are disguised")
+            readings.append(f"adjacent {things} keep {lang} structure" if f['order_english']
+                            else f"adjacent {things} are as independent as shuffled text" if f['order_scrambled']
+                            else f"adjacent-{noun} structure is in between (inconclusive)")
     out(wrap("Reading: " + "; ".join(readings) + ".", "  ", "  "))
 
     out.section("3. Periodicity (polyalphabetic key length)")
     top = sorted(p.periods[1:], key=lambda row_: -row_['z'])[:6]
-    out(f"  {GREY}IoC of every L-th letter. z = standard deviations above shuffled copies; a period passes when z >= "
+    out(f"  {GREY}IoC of every L-th {noun}. z = standard deviations above shuffled copies; a period passes when z >= "
         f"{cp.z_threshold(len(p.periods) - 1):.2f} (corrected for testing {len(p.periods) - 1} periods) and the "
-        f"columns are English-like.{RESET}")
-    out(f"{BOLD}  {'Period':>6}  {'Column IoC':>10}  {'z':>6}  {'English 2nd pct':>15}  Passes{RESET}")
+        f"columns are {lang}-like.{RESET}")
+    out(f"{BOLD}  {'Period':>6}  {'Column IoC':>10}  {'z':>6}  {lang + ' 2nd pct':>15}  Passes{RESET}")
     for row_ in top:
         passes = row_['signal'] and row_['english_like']
         out(f"  {row_['period']:>6}  {row_['ioc']:>10.4f}  {row_['z']:>6.1f}  {row_['english_low']:>15.4f}  "
@@ -201,7 +277,7 @@ def show_statistics(p: cp.Profile, out: Report):
             f"{GREY} (all passing: {', '.join(map(str, p.period_candidates[:8]))}){RESET}")
     else:
         out(f"  {GREY}No period from 2 to {len(p.periods)} passes.{RESET}")
-    friedman = cp.friedman_estimate(s['ioc'])
+    friedman = s['friedman']
     kasiski = ", ".join(f"{k} ({v}x)" for k, v in p.kasiski[:5]) or "no repeated trigrams"
     out(f"  {GREY}Friedman estimate: {f'{friedman:.1f}' if friedman else 'unbounded'} | Kasiski factors: {kasiski}{RESET}")
 
@@ -228,22 +304,27 @@ def show_pathways(p: cp.Profile, out: Report):
 def show_candidates(candidates, refs, out: Report, title, limit=5):
     out.section(title)
     low = refs['english_fitness'].quantile(cp.LOW_Q)
-    out(f"  {GREY}Verdicts compare the fitness with English of this length (2nd percentile {low:.1f}) and "
-        f"shuffled text (98th percentile {refs['shuffled_fitness'].quantile(cp.HIGH_Q):.1f}).{RESET}")
+    out(f"  {GREY}Verdicts compare the fitness with {cp.language_name(refs['language'])} of this length "
+        f"(2nd percentile {low:.1f}) and shuffled text (98th percentile "
+        f"{refs['shuffled_fitness'].quantile(cp.HIGH_Q):.1f}).{RESET}")
     for rank, candidate in enumerate(candidates[:limit], start=1):
         verdict = cp.judge(candidate.fitness, refs)
-        colour = GREEN if verdict == "reads as English" else YELLOW if verdict == "partly English" else GREY
         out(f"  {rank}. {BOLD}{candidate.method}{RESET} {GREY}{candidate.key}{RESET}")
-        out(f"     fitness {YELLOW}{candidate.fitness:.1f}{RESET} {colour}[{verdict}]{RESET}  "
+        out(f"     fitness {YELLOW}{candidate.fitness:.1f}{RESET} {verdict_colour(verdict)}[{verdict}]{RESET}  "
             f"{candidate.plaintext[:width() - 40]}{'...' if len(candidate.plaintext) > width() - 40 else ''}")
 
 
-def spaced(text):
-    models = available_spacing_models()
-    english = next((m for m in models if m.parent.name.lower() == "english"), None)
-    if not english or len(text) > 1500:
+def spaced(text, language=None):
+    """``text`` with word spaces from the spacing model of ``language``
+    (default: the session language; N-grams/Spaces/<Language>), or None when
+    there is no such model or the text is longer than 1,500 letters."""
+    if len(text) > 1500:
         return None
-    return add_spaces(text, load_spacing_model(english))
+    language = language or current_language()
+    model = next((m for m in available_spacing_models() if m.parent.name.lower() == language), None)
+    if model is None:
+        return None
+    return add_spaces(text, load_spacing_model(model))
 
 
 # ------------------------------------------------------------------ hill-climbing
@@ -311,7 +392,7 @@ def run_plan(p: cp.Profile, plan: cp.AttackPlan):
         print(f"{RED}No parameter combinations.{RESET}")
         return []
     jobs = [{'cipher': p.prepared.codes, 'encryption': combo, 'iterations': plan.steps,
-             'ngram_path': NGRAM_PATH, 'entropy_weight': 0.5, 'seed': random.randrange(2 ** 32),
+             'ngram_path': p.ngram_path, 'entropy_weight': 0.5, 'seed': random.randrange(2 ** 32),
              'label': describe_combo(combo)} for combo in combos for _ in range(plan.runs)]
     import compute
     workers = compute.workers(len(jobs))
@@ -350,20 +431,24 @@ def show_climb_results(p: cp.Profile, results, out: Report):
     verdict = cp.judge(best['score'], p.refs)
     agreeing = sum(1 for result in results if result['plaintext'] == best['plaintext'])
     out.section("Hill-climb result")
-    colour = GREEN if verdict == "reads as English" else YELLOW if verdict == "partly English" else GREY
-    out(f"  Best: {CYAN}{best['label']}{RESET}  fitness {YELLOW}{best['score']:.1f}{RESET} {colour}[{verdict}]{RESET}")
+    out(f"  Best: {CYAN}{best['label']}{RESET}  fitness {YELLOW}{best['score']:.1f}{RESET} "
+        f"{verdict_colour(verdict)}[{verdict}]{RESET}")
     for line in best['keys']:
         out(f"    {line}")
     out(f"  Runs reaching this same plaintext: {YELLOW}{agreeing}/{len(results)}{RESET} "
         f"{GREY}(independent runs agreeing is good evidence of a real solution; a single run is not){RESET}")
     out(wrap(best['plaintext'], "  ", "  "))
-    with_spaces = spaced(best['plaintext']) if verdict != "not English" else None
+    if p.prepared.kind == "symbols":
+        out(f"  {GREY}In the text's own layout:{RESET}")
+        out(wrap(f"{CYAN}{p.prepared.tokens.lay_over(best['plaintext'])}{RESET}", "  ", "  "))
+    with_spaces = spaced(best['plaintext'], p.language) if not verdict.startswith("not") else None
     if with_spaces:
         out(f"  {GREY}With word spaces (automatic):{RESET}")
         out(wrap(f"{CYAN}{with_spaces}{RESET}", "  ", "  "))
-    if verdict != "reads as English":
-        out(wrap(f"{GREY}Not solved by this search. Annealing on a short text can climb to a few English-looking "
-                 f"fragments by chance; more steps, more runs, or the next pathway may help.{RESET}", "  ", "  "))
+    if not verdict.startswith("reads"):
+        out(wrap(f"{GREY}Not solved by this search. Annealing on a short text can climb to a few "
+                 f"{cp.language_name(p.language)}-looking fragments by chance; more steps, more runs, or the next "
+                 f"pathway may help.{RESET}", "  ", "  "))
     out(f"  {GREY}Other runs:{RESET}")
     for result in results[1:6]:
         out(f"    fitness {result['score']:.1f} | {result['label']} | {result['plaintext'][:width() - 50]}...")
@@ -392,8 +477,10 @@ def menu_number(reference):
     return item[0] if item else reference
 
 
-def open_tool(number, ciphertext):
-    """Open a launcher tool by its menu number (as shown) or module name."""
+def open_tool(number, letters=None):
+    """Open a launcher tool by its menu number (as shown) or module name.
+    ``letters``: the relabelled letters the analysis used, shown for pasting
+    when they are not the text's own letters."""
     item = menu_item(number)
     if item is None:
         print(f"{RED}Tool {number} not found.{RESET}")
@@ -401,6 +488,10 @@ def open_tool(number, ciphertext):
     session.install_input_hook()
     print(f"\n{GREY}The analyzed text is the session ciphertext: press Enter at the tool's ciphertext prompt "
           f"to use it.{RESET}\n")
+    if letters:
+        print(wrap(f"{GREY}The analysis read it as the letters below; paste them at a prompt that needs letters "
+                   f"(the Two-Layer Solver, for example).{RESET}", " ", " "))
+        print(f"{CYAN}{letters}{RESET}\n")
     try:
         importlib.import_module(item[2]).run()
     except KeyboardInterrupt:
@@ -424,12 +515,21 @@ def save_report(out: Report):
 
 # ------------------------------------------------------------------ session
 
-def analyze(raw):
+def analyze(raw, reading="auto"):
+    """Profile ``raw`` (``reading``: see cipher_profile.prepare), show the
+    analysis and the instant attacks. Returns (profile, report) or (None, None)."""
     print(f"{GREY}Measuring the text and its references (a few seconds)...{RESET}")
     started = time.time()
-    p = cp.profile(raw, NGRAM_PATH)
+    prepared = cp.prepare(raw, reading)
+    p = cp.profile_prepared(prepared, str(default_ngram_path()))
     if p is None:
-        print(f"{RED}Need at least {cp.MIN_LETTERS} letters (or symbol groups) to analyze.{RESET}")
+        if prepared.kind != "letters" or prepared.ignored:
+            for note in prepared.notes + [prepared.regrouped, prepared.mapping]:
+                if note:
+                    print(wrap(note, "  ", "  "))
+        what = ("symbols (letters, digits or signs)" if prepared.kind == "symbols"
+                else "letters (or symbol groups)")
+        print(f"{RED}Need at least {cp.MIN_LETTERS} {what} to analyze.{RESET}")
         return None, None
     session.set_ciphertext(raw)
     # The main menu marks these tools (•) and N steps through them, best first.
@@ -438,35 +538,47 @@ def analyze(raw):
     out = Report()
     show_statistics(p, out)
     show_pathways(p, out)
-    candidates = cp.run_instant_attacks(p, NGRAM_PATH)
-    show_candidates(candidates, p.refs, out, "5. Instant attacks (Caesar/affine, routes, rail fence, small columnar, "
-                                             "periodic by frequencies)")
-    best = candidates[0]
-    if cp.judge(best.fitness, p.refs) == "reads as English":
-        out(f"\n  {GREEN}{BOLD}Likely solved by {best.method} ({best.key}).{RESET}")
-        with_spaces = spaced(best.plaintext)
-        if with_spaces:
-            out(wrap(f"{CYAN}{with_spaces}{RESET}", "  ", "  "))
+    candidates = cp.run_instant_attacks(p)
+    if prepared.kind != "symbols":
+        title = "5. Instant attacks (Caesar/affine, routes, rail fence, small columnar, periodic by frequencies)"
+    else:
+        title = "5. Instant attacks" + (" (numbers as alphabet positions)" if p.numbers else "")
+    if candidates:
+        show_candidates(candidates, p.refs, out, title)
+        best = candidates[0]
+        if cp.judge(best.fitness, p.refs).startswith("reads"):
+            out(f"\n  {GREEN}{BOLD}Likely solved by {best.method} ({best.key}).{RESET}")
+            with_spaces = spaced(best.plaintext, p.language)
+            if with_spaces:
+                out(wrap(f"{CYAN}{with_spaces}{RESET}", "  ", "  "))
+    else:
+        out.section(title)
+        out(wrap(f"{GREY}None applies: the letter attacks (Caesar, affine, Vigenere, the transposition screens) "
+                 f"need letters in their alphabet order, and these are symbols. Tool 13 (Substitution Solver) reads "
+                 f"the symbols directly"
+                 + ("; option 3 hill-climbs the pathways above." if any(w.plan for w in p.pathways) else ".")
+                 + RESET, "  ", "  "))
     if p.length < 100:
-        out(f"\n  {YELLOW}Short text ({p.length} letters): the English and random references overlap more, so every "
-            f"reading above is less certain.{RESET}")
+        out(f"\n  {YELLOW}Short text ({p.length} {unit(p)}): the {cp.language_name(p.language)} and random "
+            f"references overlap more, so every reading above is less certain.{RESET}")
     print(f"{GREY}({time.time() - started:.1f} s){RESET}")
     return p, out
 
 
 def run():
     banner("Unknown Cipher Analyzer", "No clues? Statistics, ranked attack pathways, instant attacks and hill-climbing")
-    print(wrap(f"{GREY}Every statistic is compared with English, random and shuffled texts of the same length, so "
-               f"the verdicts adapt to short texts. Nothing here proves a cipher type; it ranks where to start.{RESET}",
-               " ", " "))
+    print(wrap(f"{GREY}Every statistic is compared with {cp.language_name()}, random and shuffled texts of the same "
+               f"length, so the verdicts adapt to short texts. Nothing here proves a cipher type; it ranks where to "
+               f"start.{RESET}", " ", " "))
     p = out = None
-    raw = secret = ""
+    raw = secret = analyzed_text = ""
     while True:
         print()
+        alternative = other_reading(p) if p is not None else None
         if p is not None:
             rule()
             top = p.pathways[0] if p.pathways else None
-            print(f"{BOLD}Ciphertext{RESET} {GREY}({p.length} letters){RESET}"
+            print(f"{BOLD}Ciphertext{RESET} {GREY}({p.length} {unit(p)}){RESET}"
                   + (f" | top pathway: {CYAN}{top.title}{RESET}" if top else ""))
             rule()
             option(1, "Analyze a new ciphertext")
@@ -477,6 +589,8 @@ def run():
             option(6, "Save the report to a file")
             if secret:
                 option(7, "Reveal the blind test cipher")
+            if alternative:
+                option(8, alternative[1])
         else:
             option(1, "Analyze a ciphertext")
             option(2, "Make a blind test ciphertext", "(random cipher, hidden until you reveal it)")
@@ -489,14 +603,14 @@ def run():
                 secret = ""
                 analyzed = analyze(raw)
                 if analyzed[0]:
-                    p, out = analyzed
+                    (p, out), analyzed_text = analyzed, raw
         elif choice == "2":
             length = ask_int("Length in letters", 200, minimum=cp.MIN_LETTERS)
             raw, secret = make_blind_test(min(length, 5000))
             print(f"\n{GREEN}Ciphertext:{RESET}\n{raw}")
             analyzed = analyze(raw)
             if analyzed[0]:
-                p, out = analyzed
+                (p, out), analyzed_text = analyzed, raw
         elif choice == "3" and p is not None:
             plan = choose_plan(p)
             if plan and plan.layers == ("playfair",):
@@ -510,13 +624,17 @@ def run():
             print(f"{GREY}Recommended, in order: {', '.join(map(str, numbers))}{RESET}")
             number = input("Tool number: ").strip()
             if number:
-                open_tool(number, codes_to_text(p.prepared.codes))
+                open_tool(number, relabelled_letters(p))
         elif choice == "5" and p is not None:
             print("\n".join(out.lines))
         elif choice == "6" and p is not None:
             save_report(out)
         elif choice == "7" and secret:
             print(f"\n{CYAN}{secret}{RESET}")
+        elif choice == "8" and alternative:
+            analyzed = analyze(analyzed_text, alternative[0])
+            if analyzed[0]:
+                p, out = analyzed
         elif choice in ("0", "q", "Q"):
             return
         else:

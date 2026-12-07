@@ -91,10 +91,13 @@ def keyword_order(key: str) -> list:
 
 def order_to_keyword(order) -> str:
     """Read order -> a key string with the same order (digits, then letters),
-    e.g. [4, 2, 1, 3, 5, 0] -> '521304'. Width up to 36."""
+    e.g. [4, 2, 1, 3, 5, 0] -> '521304'. Above 36 columns every label is a
+    character from U+0100 on, in rank order (keyword_order reads it back;
+    parse_column_key does not, because upper() merges some of them)."""
+    labels = KEY_LABELS if len(order) <= len(KEY_LABELS) else [chr(0x100 + rank) for rank in range(len(order))]
     key = [""] * len(order)
     for rank, column in enumerate(order):
-        key[column] = KEY_LABELS[rank]
+        key[column] = labels[rank]
     return "".join(key)
 
 

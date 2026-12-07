@@ -195,7 +195,7 @@ def run():
           f"{time.time() - started:.0f} s{RESET}")
     for rank, (score, info, plain) in enumerate(results, start=1):
         verdict = cp.judge(score, refs) if refs else ""
-        colour = GREEN if verdict == "reads as English" else YELLOW if verdict == "partly English" else GREY
+        colour = GREEN if verdict.startswith("reads") else YELLOW if verdict.startswith("partly") else GREY
         print(f"\n{rank}. {CYAN}{describe(info)}{RESET}\n   fitness {score:.1f} {colour}[{verdict}]{RESET}  "
               f"{codes_to_text(plain)[:90]}")
 

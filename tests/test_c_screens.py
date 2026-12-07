@@ -64,7 +64,7 @@ class FamilyGeneratorTests(unittest.TestCase):
         for n in self.LENGTHS:
             rails = range(2, n)
             expected = list(reference_sources(n, (({"transposition": "rail_fence", "rails": r},
-                                                   tf.rail_fence_order(n, r)) for r in rails)))
+                                                   rail_fence.rail_order(n, r)) for r in rails)))
             self.assertEqual(list(tf.rail_fence_sources(n, rails)), expected)
             expected = list(reference_sources(n, (({"transposition": "redefence", "rails": r, "rail_order": list(o)},
                                                    tf.redefence_order(n, o))
@@ -324,7 +324,7 @@ class StatisticsTests(unittest.TestCase):
                 self.assertAlmostEqual(stats['fitness'][k], fitness(text), places=9)
 
     def test_reference_samples(self):
-        english = cp.english_samples(150, 20, seed=1)
+        english = cp.language_samples(150, 20, seed=1, language="english")
         shuffled, uniform = screens.reference_samples(english, 150, seed=2)
         for a, b in zip(english, shuffled):
             self.assertEqual(sorted(a), sorted(b))
@@ -336,7 +336,7 @@ class StatisticsTests(unittest.TestCase):
 
     def test_periodicity_values(self):
         codes = PLAINTEXT[:300]
-        english = cp.english_samples(300, 25, seed=9)
+        english = cp.language_samples(300, 25, seed=9, language="english")
         values, rows = screens.periodicity(codes, 12, english, 7)
         for period in range(1, 13):
             chance, english_values = rows[period - 1]

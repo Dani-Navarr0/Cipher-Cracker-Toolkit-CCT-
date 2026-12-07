@@ -1,4 +1,5 @@
 import glob
+import os
 import gzip
 import re
 from dataclasses import dataclass
@@ -19,6 +20,11 @@ _NGRAM_FILES = {
     6: "6-grams_english_jarlve_reddit_v1912.gz",
 }
 DEFAULT_NGRAM_PATH = NGRAM_DIRECTORY / _NGRAM_FILES[DEFAULT_NGRAM_SIZE]
+# English letter frequencies (%) in A-Z order: the one copy every tool uses.
+ENGLISH_FREQUENCIES = (
+    8.12, 1.49, 2.71, 4.32, 12.02, 2.30, 2.03, 5.92, 7.31, 0.10, 0.69, 3.98, 2.61,
+    6.95, 7.68, 1.82, 0.11, 6.02, 6.28, 9.10, 2.88, 1.11, 2.09, 0.17, 2.11, 0.07,
+)
 
 # Byte-level tables: map ASCII 'A'-'Z' to codes 0-25 and drop every other byte.
 _LETTER_CODES = bytes.maketrans(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ", bytes(range(26)))
@@ -108,6 +114,126 @@ def resolve_ngram_path(ngram_size: int = DEFAULT_NGRAM_SIZE) -> Path:
         supported = ", ".join(map(str, sorted(_NGRAM_FILES)))
         raise ValueError(f"Unsupported n-gram size {ngram_size}; choose {supported}.") from exc
     return NGRAM_DIRECTORY / filename
+
+
+LANGUAGE_DIRECTORY = NGRAM_DIRECTORY / "Languages"
+CORPUS_DIRECTORY = NGRAM_DIRECTORY / "N-gram normalization"
+# The session language (the language of the plaintext the tools score
+# against). An environment variable, so worker processes inherit it.
+LANGUAGE_ENV = "CCT_LANGUAGE"
+
+
+@lru_cache(maxsize=1)
+def available_language_models() -> dict[str, Path]:
+    """{language: path} of the 5-gram models in N-grams/Languages whose .ini
+    gives the 26-letter alphabet A-Z (the scoring tables are 26^5 bytes)."""
+    models = {}
+    for path in sorted(LANGUAGE_DIRECTORY.glob("5-grams_*.gz")):
+        ini = path.with_suffix(".ini")
+        try:
+            alphabet = next((line.split("=", 1)[1].strip() for line in ini.read_text(encoding="latin-1").splitlines()
+                             if line.startswith("Alphabet=")), "")
+        except OSError:
+            continue
+        if alphabet == "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            models[path.name.split("_")[1]] = path
+    return models
+
+
+def languages() -> list[str]:
+    """Every language the tools can score against: English, then the others
+    that have a 5-gram model in N-grams/Languages."""
+    return ["english"] + [name for name in available_language_models() if name not in ("english", "names")]
+
+
+def current_language() -> str:
+    """The session language: 'english' unless set (menu key L, or CCT_LANGUAGE)."""
+    name = os.environ.get(LANGUAGE_ENV, "english").strip().lower()
+    return name if name in languages() else "english"
+
+
+def set_language(name: str) -> None:
+    name = name.strip().lower()
+    if name not in languages():
+        raise ValueError(f"unknown language {name!r}; choose one of {', '.join(languages())}")
+    os.environ[LANGUAGE_ENV] = name
+
+
+def default_ngram_path(size: int = DEFAULT_NGRAM_SIZE) -> Path:
+    """The model a tool uses when it does not ask: for English the toolkit's
+    English model of that size (unchanged), for another language its 5-gram
+    model (the only size there is)."""
+    language = current_language()
+    if language == "english":
+        return resolve_ngram_path(size)
+    return available_language_models()[language]
+
+
+def language_corpus_path(language: str | None = None) -> Path | None:
+    """Sample sentences of a language (upper case, from the AZdecrypt
+    normalization files), used as same-length references; None if absent."""
+    path = CORPUS_DIRECTORY / f"{(language or current_language()).capitalize()} normalization.txt"
+    return path if path.is_file() else None
+
+
+def ngram_model_choices() -> list[tuple[int, str, Path]]:
+    """The n-gram models the tools offer, as (number, label, path): English
+    sizes 2-6 numbered by their size, then every language's 5-gram model and
+    the other English models in N-grams, numbered from 7."""
+    choices = [(size, f"English {size}-grams", resolve_ngram_path(size)) for size in sorted(_NGRAM_FILES)]
+    extra = [(path.name if language == "english" else f"{language.capitalize()} 5-grams", path)
+             for language, path in available_language_models().items()]
+    defaults = set(_NGRAM_FILES.values())
+    extra += [(path.name, path) for path in sorted(NGRAM_DIRECTORY.glob("[2-6]-grams_*"))
+              if path.name not in defaults and path.suffix in (".gz", ".txt")]
+    return choices + [(7 + index, label, path) for index, (label, path) in enumerate(extra)]
+
+
+def select_ngram_path(default_size: int = DEFAULT_NGRAM_SIZE) -> Path:
+    """Ask for the n-gram model: an English size (2-6), another language or
+    model by number, or a file path. Enter keeps the session language's model
+    (English n-grams of ``default_size`` unless a language is set)."""
+    from theme import GREY, YELLOW, RESET
+    choices = ngram_model_choices()
+    default_path = default_ngram_path(default_size)
+    default_number = next((number for number, _, path in choices if path == default_path), default_size)
+    print(f"\n{GREY}N-gram model (language of the plaintext):{RESET}")
+    for number, label, _ in choices:
+        print(f"  [{number}] {label}{' (default)' if number == default_number else ''}")
+    answer = input(f"Number or file path (Enter = {YELLOW}{default_number}{RESET}): ").strip().strip('"\'')
+    if not answer:
+        return default_path
+    if answer.isdigit():
+        found = next((path for number, _, path in choices if number == int(answer)), None)
+        if found is not None:
+            return found
+    for candidate in (Path(answer), NGRAM_DIRECTORY / answer):
+        if candidate.is_file():
+            return candidate
+    print(f"{YELLOW}'{answer}' is not a listed model or a file; using {default_path.name}.{RESET}")
+    return default_path
+
+
+def select_spacing_model_path(ngram_path: Path) -> Path:
+    """Ask for the word-spacing language; the default matches the language of
+    ``ngram_path`` (English when no language name is in it)."""
+    from theme import GREY, YELLOW, RESET
+    models = available_spacing_models()
+    if not models:
+        raise FileNotFoundError(f"No spacing n-gram models found under {SPACES_DIRECTORY}")
+    name = re.sub(r"[^a-z0-9]", "", Path(ngram_path).name.casefold())
+    default_index = next((index for index, path in enumerate(models)
+                          if re.sub(r"[^a-z0-9]", "", path.parent.name.casefold()) in name), 0)
+    print(f"\n{GREY}Select spacing language:{RESET}")
+    for index, path in enumerate(models):
+        print(f"  [{index + 1}] {path.parent.name}{' (DEFAULT)' if index == default_index else ''}")
+    while True:
+        choice = input(f"Language number (default {default_index + 1}): ").strip()
+        if not choice:
+            return models[default_index]
+        if choice.isdigit() and 1 <= int(choice) <= len(models):
+            return models[int(choice) - 1]
+        print(f"{YELLOW}Choose a number from 1 to {len(models)}.{RESET}")
 
 
 def available_spacing_models() -> list[Path]:

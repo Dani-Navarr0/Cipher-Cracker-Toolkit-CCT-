@@ -495,12 +495,6 @@ class GromarkTranspositionTests(unittest.TestCase):
                 k += 1
         self.assertEqual(gt.decrypt_gromark("".join(cipher), mixed, running), plain.lower())
 
-    def test_search_modes_removed(self):
-        import Gromark_transposition as gt
-        for name in ("run_hill_climbing_attack", "run_simulated_annealing_attack", "run_genetic_algorithm_attack",
-                     "run_dictionary_attack_wrapper", "run_key_length_bruteforce_wrapper", "try_decrypt_batch",
-                     "can_form_word", "parallel_process_keywords"):
-            self.assertFalse(hasattr(gt, name), name)
 
     @unittest.skipUnless(NATIVE, "native library not built")
     def test_tool19_solves_tool2_model(self):

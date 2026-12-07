@@ -1,44 +1,29 @@
-import os
+"""Scytale (tool 42): decrypt with a known number of grid columns, or try every
+column count and rank the readings by n-gram cost in C. Every character but
+spaces is moved; only the letters A-Z are scored (native.screens.symbol_codes)."""
 import math
-from typing import List, Dict
-from ngram_scoring import DEFAULT_NGRAM_PATH, load_ngram_scores
 
-# --- DUMMY UTILS CLASS (to make script standalone) ---
-class DummyUtils:
-    """Provides utility functions to make the script standalone."""
-    def save_results_to_file(self, results: List[Dict], filename: str):
-        try:
-            with open(filename, 'w', encoding='utf-8') as f:
-                f.write("Scytale Cipher Brute-Force Results\n")
-                f.write("=====================================\n\n")
-                for result in results:
-                    f.write(f"Key: {result['key']} grid columns (letters per turn)\n")
-                    f.write(f"IoC Score: {result.get('ioc', 0):.4f}\n")
-                    f.write(f"N-gram Score: {result.get('bigram_score', 0):.2f}\n")
-                    f.write(f"Decrypted: {result['plaintext']}\n")
-                    f.write("-" * 20 + "\n")
-            print(f"{GREEN}Results successfully saved to {filename}{RESET}")
-        except IOError as e:
-            print(f"{RED}Error saving file: {e}{RESET}")
+from ngram_scoring import default_ngram_path, load_ngram_scores
+from theme import GREEN, GREY, RED, RESET, YELLOW, banner
+from utils.utils import calculate_ioc
 
-utils = DummyUtils()
 
-# --- COLOR CODES AND PATHS ---
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner
+def save_results_to_file(results, filename: str):
+    """Write every ranked reading (key, IoC, n-gram cost, plaintext) to ``filename``."""
+    try:
+        with open(filename, 'w', encoding='utf-8') as f:
+            f.write("Scytale Cipher Brute-Force Results\n")
+            f.write("=====================================\n\n")
+            for result in results:
+                f.write(f"Key: {result['key']} grid columns (letters per turn)\n")
+                f.write(f"IoC Score: {result.get('ioc', 0):.4f}\n")
+                f.write(f"N-gram Score: {result.get('bigram_score', 0):.2f}\n")
+                f.write(f"Decrypted: {result['plaintext']}\n")
+                f.write("-" * 20 + "\n")
+        print(f"{GREEN}Results successfully saved to {filename}{RESET}")
+    except IOError as e:
+        print(f"{RED}Error saving file: {e}{RESET}")
 
-data_dir = os.path.join(os.path.dirname(__file__), "data")
-ngram_path = DEFAULT_NGRAM_PATH
-
-# --- SCORING FUNCTIONS ---
-def calculate_ioc(text: str) -> float:
-    """Calculates the Index of Coincidence for a given text."""
-    text = ''.join(filter(str.isalpha, text.upper()))
-    n = len(text)
-    if n < 2: return 0.0
-    freqs = {char: text.count(char) for char in set(text)}
-    numerator = sum(count * (count - 1) for count in freqs.values())
-    denominator = n * (n - 1)
-    return numerator / denominator if denominator > 0 else 0.0
 
 # --- SCYTALE CORE FUNCTIONS ---
 
@@ -95,7 +80,7 @@ def brute_force_scytale(ciphertext: str):
     import native
     from native.screens import COLUMNAR, FORWARD, LAYOUTS, Sources, record_of, symbol_codes
     native.require()
-    model = load_ngram_scores(str(ngram_path))
+    model = load_ngram_scores(default_ngram_path())
     codes, shown, decode = symbol_codes(ciphertext)
     n = len(codes)
     sources = Sources(n)
@@ -174,7 +159,7 @@ def run():
         save_choice = input(f"\n{GREY}Save all {len(results)} results to a file? ({YELLOW}Y/N{RESET}): {GREEN}").upper()
         if save_choice == 'Y':
             filename = input(f"{RESET}Enter filename (default: scytale_results.txt): {GREEN}") or "scytale_results.txt"
-            utils.save_results_to_file(results, filename)
+            save_results_to_file(results, filename)
     
     else:
         print(f"{RED}Invalid choice. Please run the script again and select 1 or 2.{RESET}")
@@ -182,11 +167,4 @@ def run():
     print(f"\n{GREY}Program finished.{RESET}")
 
 if __name__ == "__main__":
-    # Create dummy data file if it doesn't exist for standalone execution
-    if not os.path.exists(data_dir):
-        os.makedirs(data_dir)
-
-    try:
-        run()
-    except (KeyboardInterrupt, EOFError):
-        print(f"\n{GREY}Program exited.{RESET}")
+    run()

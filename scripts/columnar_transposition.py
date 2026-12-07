@@ -10,84 +10,58 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import List, Dict
-from functools import lru_cache
-from collections import Counter
-from ngram_scoring import DEFAULT_NGRAM_PATH, load_ngram_scores, score_text
-from transposition_core import make_decryptor
+from ngram_scoring import codes_to_text, default_ngram_path, load_ngram_scores, score_text, text_to_codes
+from transposition_core import keyword_order, make_decryptor, order_to_keyword
 from annealing import Fitness, Schedule
 from layered import LayeredSolver, TranspositionLayer
-from ngram_scoring import codes_to_text, text_to_codes
+from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner, option
+from utils.utils import calculate_ioc
 
 STANDARD = "write_rows_read_cols"     # the layout of every search in this tool
+dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+def _model():
+    return load_ngram_scores(default_ngram_path())
 
-# --- DUMMY UTILS CLASS (to make script standalone) ---
-class DummyUtils:
-    """Provides utility functions to make the script standalone."""
-    def save_results_to_file(self, results: List[Dict], filename: str):
-        try:
-            with open(filename, 'w', encoding='utf-8') as f:
-                f.write("Columnar Transposition Brute-Force Results\n")
-                f.write("==========================================\n\n")
-                for result in results:
-                    f.write(f"Key: {result['key']}\n")
-                    f.write(f"IoC Score: {result.get('ioc', 0):.4f}\n")
-                    f.write(f"N-gram Score: {result.get('bigram_score', 0):.2f}\n")
-                    f.write(f"Decrypted: {result['plaintext']}\n")
-                    f.write("-" * 20 + "\n")
-            print(f"{GREEN}Results successfully saved to {filename}{RESET}")
-        except IOError as e:
-            print(f"{RED}Error saving file: {e}{RESET}")
 
-    def analyze_frequency(self, text: str):
-        print("\n--- Frequency Analysis ---")
-        text = ''.join(filter(str.isalpha, text.upper()))
-        total = len(text)
-        if total == 0:
-            print("No alphabetic characters to analyze.")
-            return
-        freqs = {char: text.count(char) for char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
-        sorted_freqs = sorted(freqs.items(), key=lambda item: item[1], reverse=True)
-        print("Character Frequencies:")
-        for char, count in sorted_freqs:
-            percentage = (count / total) * 100
-            print(f"{char}: {count:<4} ({percentage:.2f}%)")
-        print("-" * 25)
+def save_results_to_file(results: List[Dict], filename: str):
+    """Write every result (key, IoC, n-gram cost, plaintext) to ``filename``."""
+    try:
+        with open(filename, 'w', encoding='utf-8') as f:
+            f.write("Columnar Transposition Brute-Force Results\n")
+            f.write("==========================================\n\n")
+            for result in results:
+                f.write(f"Key: {result['key']}\n")
+                f.write(f"IoC Score: {result.get('ioc', 0):.4f}\n")
+                f.write(f"N-gram Score: {result.get('bigram_score', 0):.2f}\n")
+                f.write(f"Decrypted: {result['plaintext']}\n")
+                f.write("-" * 20 + "\n")
+        print(f"{GREEN}Results successfully saved to {filename}{RESET}")
+    except IOError as e:
+        print(f"{RED}Error saving file: {e}{RESET}")
 
-utils = DummyUtils()
 
-# --- COLOR CODES AND PATHS ---
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, WHITE, RESET, banner, option
-
-# Check if running in a standard terminal or an environment that might not have __file__
-try:
-    data_dir = os.path.join(os.path.dirname(__file__), "data")
-except NameError:
-    data_dir = os.path.join(os.getcwd(), "data")
-
-dictionary_path = os.path.join(data_dir, "words_alpha.txt")
-ngram_path = DEFAULT_NGRAM_PATH
-
-# --- SCORING FUNCTIONS ---
-def calculate_ioc(text: str) -> float:
+def print_letter_frequencies(text: str):
+    """Counts of the letters A-Z in ``text``, most frequent first (percentages of
+    all its letters)."""
+    print("\n--- Frequency Analysis ---")
     text = ''.join(filter(str.isalpha, text.upper()))
-    n = len(text)
-    if n < 2: return 0.0
-    freqs = Counter(text)
-    numerator = sum(count * (count - 1) for count in freqs.values())
-    denominator = n * (n - 1)
-    return numerator / denominator if denominator > 0 else 0.0
+    total = len(text)
+    if total == 0:
+        print("No alphabetic characters to analyze.")
+        return
+    freqs = {char: text.count(char) for char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+    sorted_freqs = sorted(freqs.items(), key=lambda item: item[1], reverse=True)
+    print("Character Frequencies:")
+    for char, count in sorted_freqs:
+        percentage = (count / total) * 100
+        print(f"{char}: {count:<4} ({percentage:.2f}%)")
+    print("-" * 25)
 
-@lru_cache(maxsize=None)
-def load_bigram_frequencies(file_path: str) -> Dict[str, float]:
-    return load_ngram_scores(file_path)
-
-def calculate_bigram_score(text: str, expected_freqs: Dict[str, float]) -> float:
-    return score_text(text, expected_freqs)
 
 # --- CORE DECRYPTION AND PROCESSING ---
 def key_order(key: str) -> tuple:
     """Column read order for a key: columns sorted by (letter, position)."""
-    return tuple(original_index for _, original_index in sorted((char, i) for i, char in enumerate(key)))
+    return tuple(keyword_order(key))
 
 
 def decrypt_columnar_transposition(ciphertext: str, key: str) -> str:
@@ -131,7 +105,7 @@ def _cost(total: int, length: int, ngram_size: int) -> float:
 
 def _result(codes, width, order, total, model, ioc, key=None) -> Dict:
     plaintext = codes_to_text(make_decryptor(codes, width, STANDARD)(order))
-    return {'key': key if key is not None else order_to_key(order), 'plaintext': plaintext, 'ioc': ioc,
+    return {'key': key if key is not None else order_to_keyword(order), 'plaintext': plaintext, 'ioc': ioc,
             'bigram_score': _cost(total, len(codes), model.size)}
 
 
@@ -209,7 +183,7 @@ def exhaustive_results(ciphertext: str, width: int, required_words: List[str]) -
     plus every order whose plaintext contains all the required words, best
     first (ties: the lexicographically earlier order)."""
     from native.layered_engine import TopK
-    model = load_bigram_frequencies(ngram_path)
+    model = _model()
     codes = text_to_codes(ciphertext)
     required = [text_to_codes(word) for word in required_words if word]
     prefixes = [(column,) for column in range(width)] if width >= 8 else [()]
@@ -234,7 +208,7 @@ def run_bruteforce(keys_to_test: List[str], ciphertext: str, required_words: Lis
         print(f"{RED}No keys to test based on the criteria.{RESET}")
         return
 
-    expected_freqs = load_bigram_frequencies(ngram_path)
+    expected_freqs = _model()
     if precomputed is None:
         print(f"Scoring {YELLOW}{len(keys_to_test):,}{RESET} keys in C...")
     all_results = precomputed if precomputed is not None else process_key_batch(
@@ -260,10 +234,10 @@ def run_bruteforce(keys_to_test: List[str], ciphertext: str, required_words: Lis
 
         save_option = input("\nEnter filename to save full results (or press Enter to skip): ")
         if save_option:
-            utils.save_results_to_file(all_results, save_option)
+            save_results_to_file(all_results, save_option)
 
         if input(f"Run frequency analysis on best match? ({YELLOW}Y/N{RESET}): ").upper() == 'Y':
-            utils.analyze_frequency(all_results[0]['plaintext'])
+            print_letter_frequencies(all_results[0]['plaintext'])
     else:
         print(f"\n{RED}NO SOLUTIONS FOUND{RESET}")
 
@@ -280,7 +254,7 @@ def dictionary_attack():
     max_len = int(input(f"Enter maximum key length (default: {YELLOW}12{RESET}): ") or "12")
 
     try:
-        with open(dictionary_path, 'r') as f:
+        with open(dictionary_path, 'r', encoding='utf-8') as f:
             wordlist = [word.strip().upper() for word in f if min_len <= len(word.strip()) <= max_len]
         print(f"\n{GREEN}Loaded {len(wordlist):,} words from dictionary matching length criteria.{RESET}")
         run_bruteforce(wordlist, ciphertext, required_words)
@@ -312,7 +286,7 @@ def exhaustive_attack():
 
 def direct_decrypt():
     print(f"\n{BLUE}--- Direct Decrypt ---{RESET}")
-    from transposition_core import order_to_keyword, parse_column_key
+    from transposition_core import parse_column_key
     from layered import TRANSPOSITION_MODES
     ciphertext = "".join(ch for ch in input("Enter ciphertext: ").upper() if "A" <= ch <= "Z")
     print(f"{GREY}Key: a keyword ('ZEBRAS'), a digit key ('521304'), or a read order as other tools print it "
@@ -344,7 +318,7 @@ def double_exhaustive_results(ciphertext: str, key_len1: int, key_len2: int):
     digit strings ('0'..'7'), each tried in itertools.permutations order; ties
     go to the earliest (key1 index, key2 index). Returns a result dict or None."""
     from native.layered_engine import DoubleColumnar
-    model = load_bigram_frequencies(ngram_path)
+    model = _model()
     codes = text_to_codes(ciphertext)
     outer = math.factorial(key_len2)
     parts = min(outer, 4 * _workers(outer))
@@ -402,18 +376,6 @@ def double_exhaustive_attack():
         print(f"{RED}No result found.{RESET}")
 
 
-
-KEY_LABELS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
-
-def order_to_key(order) -> str:
-    """Column read order -> key string usable with decrypt_columnar_transposition."""
-    key = [""] * len(order)
-    for rank, column in enumerate(order):
-        key[column] = KEY_LABELS[rank] if len(order) <= len(KEY_LABELS) else chr(0x100 + rank)
-    return "".join(key)
-
-
 def anneal_columnar(ciphertext: str, widths, iterations: int, restarts: int = 3):
     """Shared-engine annealing for single or double columnar transposition.
 
@@ -424,7 +386,7 @@ def anneal_columnar(ciphertext: str, widths, iterations: int, restarts: int = 3)
     """
     letters = "".join(char for char in ciphertext if "A" <= char <= "Z")
     codes = text_to_codes(letters)
-    model = load_bigram_frequencies(ngram_path)
+    model = _model()
     best = None
     for attempt in range(1, restarts + 1):
         layers = [TranspositionLayer(len(codes), width, "write_rows_read_cols") for width in reversed(widths)]
@@ -432,12 +394,12 @@ def anneal_columnar(ciphertext: str, widths, iterations: int, restarts: int = 3)
         solver.anneal(Schedule(iterations))
         score = solver.polish()
         plaintext = codes_to_text(solver.plaintext())
-        keys = [order_to_key(layer.key) for layer in reversed(layers)]
+        keys = [order_to_keyword(layer.key) for layer in reversed(layers)]
         print(f"Run {attempt}/{restarts}: keys {keys} | {plaintext[:50]}...")
         if best is None or score > best[0]:
             best = (score, keys, plaintext)
     _, keys, plaintext = best
-    return keys, plaintext, calculate_bigram_score(plaintext, model)
+    return keys, plaintext, score_text(plaintext, model)
 
 
 def ask_restarts(default: int = 3) -> int:
@@ -555,9 +517,4 @@ def run():
         os.system('cls' if os.name == 'nt' else 'clear')
 
 if __name__ == "__main__":
-    if not os.path.exists(data_dir): os.makedirs(data_dir)
-    if not os.path.exists(dictionary_path):
-        print(f"{GREY}Creating dummy dictionary file at '{dictionary_path}'...{RESET}")
-        with open(dictionary_path, 'w') as f: f.write("SECRET\nCRYPTO\nCOLUMN\nKEY\nCIPHER\nATTACK\n")
-    
     run()
