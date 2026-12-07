@@ -16,9 +16,9 @@ letter A-Z (a text of plain letters keeps its own letters), and the solution
 is shown per symbol. More than 26 symbols cannot be a one-to-one key: that is
 a homophonic substitution (tool 13).
 
-The word list (data/words_alpha.txt), the short words below and the 3-gram
-word scores are English whatever the session language; the annealer runs and
-the n-gram ranking use the session language's model.
+The word list is the session language's (Dictionaries/<language>.txt; English
+when a language has none); see _load_dictionary for its short words and word
+scores. The annealer runs and the n-gram ranking use the session language's model.
 """
 import os
 import re
@@ -26,10 +26,10 @@ from dataclasses import replace
 from functools import lru_cache
 
 import symbols as sy
-from ngram_scoring import current_language, default_ngram_path, text_to_codes
+from ngram_scoring import ENGLISH_WORDS, current_language, default_ngram_path, text_to_codes, word_list_path
 from theme import BOLD, CYAN, GREEN, GREY, RED, RESET, YELLOW, banner
 
-dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 # Words shorter than 3 letters have no 3-gram score: these score 120, others 60.
 SHORT_COMMON = ("A", "I", "AN", "AS", "AT", "BE", "BY", "DO", "GO", "HE", "IF", "IN", "IS", "IT",
                 "ME", "MY", "NO", "OF", "ON", "OR", "SO", "TO", "UP", "US", "WE")
@@ -49,25 +49,46 @@ def get_word_pattern(word):
     return "-".join(pattern)
 
 
-@lru_cache(maxsize=1)
-def load_dictionary():
-    """The word list as a native.screens.PatternDictionary: A-Z words only
-    (entries with other characters are left out), each word once, 'A' and 'I'
-    the only one-letter words; every word scored on English 3-grams in C."""
+def has_word_list(language=None):
+    """True when the language (default: the session's) has its own word list."""
+    language = language or current_language()
+    return language == "english" or word_list_path(None, language) != ENGLISH_WORDS
+
+
+def load_dictionary(language=None):
+    """The word list of the session language (or ``language``) as a
+    native.screens.PatternDictionary (cached per language): see _load_dictionary."""
+    return _load_dictionary(language or current_language(), str(word_list_path(dictionary_path, language)))
+
+
+@lru_cache(maxsize=2)
+def _load_dictionary(language, path):
+    """A-Z words only (entries with other characters are left out), each word
+    once. English list: 'A' and 'I' the only one-letter words, every word
+    scored on English 3-grams with SHORT_COMMON (as before). Another
+    language's list (Dictionaries/<language>.txt, most frequent words first):
+    its one-letter words and common short words are the most frequent ones of
+    the list, and words are scored on the language's 5-gram model."""
     import native
     from native.screens import PatternDictionary
-    from ngram_scoring import load_ngram_scores, resolve_ngram_path
+    from ngram_scoring import available_language_models, load_ngram_scores, resolve_ngram_path
     native.require()
-    words = {}
     try:
-        with open(dictionary_path, 'r', encoding='utf-8') as f:
-            for line in f:
-                word = line.strip().upper()
-                if word.isascii() and word.isalpha() and (len(word) > 1 or word in ("A", "I")):
-                    words[word] = None
+        with open(path, 'r', encoding='utf-8') as f:
+            listed = [w for w in (line.strip().upper() for line in f) if w.isascii() and w.isalpha()]
     except FileNotFoundError:
-        print(f"{RED}Dictionary not found at {dictionary_path}{RESET}")
-    return PatternDictionary(list(words), load_ngram_scores(resolve_ngram_path(3)).scores, 3, SHORT_COMMON)
+        print(f"{RED}Dictionary not found at {path}{RESET}")
+        listed = []
+    model = available_language_models().get(language)
+    if path == str(ENGLISH_WORDS) or model is None:
+        singles, short, scores, size = ("A", "I"), SHORT_COMMON, load_ngram_scores(resolve_ngram_path(3)).scores, 3
+    else:
+        singles = tuple(w for w in listed[:300] if len(w) == 1)
+        short = tuple(dict.fromkeys(w for w in listed[:2000] if len(w) <= 4))[:80]
+        ngram = load_ngram_scores(model)
+        scores, size = ngram.scores, ngram.size
+    words = dict.fromkeys(w for w in listed if len(w) > 1 or w in singles)
+    return PatternDictionary(list(words), scores, size, short)
 
 
 def candidates_for(word, limit=400):
@@ -87,9 +108,14 @@ def decode(text, mapping):
     return "".join(mapping.get(ch, "?") if "A" <= ch <= "Z" else ch for ch in text.upper())
 
 
-@lru_cache(maxsize=1)
-def dictionary_words():
-    return frozenset(load_dictionary().words)
+def dictionary_words(language=None):
+    """The words of the session language's (or ``language``'s) list, as a set."""
+    return _dictionary_words(language or current_language())
+
+
+@lru_cache(maxsize=2)
+def _dictionary_words(language):
+    return frozenset(load_dictionary(language).words)
 
 
 def word_share(decoded_words):
@@ -136,7 +162,7 @@ def best_solutions(cipher_words, use_annealing=True):
             continue
         seen.add(text)
         ranked.append((word_share(decoded), fitness(text_to_codes(text)), text, mapping))
-    if current_language() == "english":
+    if has_word_list():
         ranked.sort(key=lambda entry: (-entry[0], -entry[1]))
     else:
         ranked.sort(key=lambda entry: -entry[1])
@@ -231,10 +257,10 @@ def run():
     words, symbol_of = cipher_words(tokens)
     letters = tokens.is_letters()
     language = current_language().capitalize()
-    if language != "English":
-        print(f"{YELLOW}Session language: {language}. This tool's word list and 3-gram word scores are English, "
-              f"so the pattern matches and the dictionary-word share are for English words; the annealer runs "
-              f"and the ranking use the {language} n-gram model.{RESET}")
+    if not has_word_list():
+        print(f"{YELLOW}Session language: {language}. It has no word list, so the pattern matches and the "
+              f"dictionary-word share use the English list; the annealer runs and the ranking use the "
+              f"{language} n-gram model.{RESET}")
 
     import native
     native.require()
@@ -255,7 +281,7 @@ def run():
     if not solutions:
         print(f"{RED}No consistent mapping found.{RESET}")
         return
-    ranking = ("ranked by the share of letters in dictionary words" if language == "English" else
+    ranking = ("ranked by the share of letters in dictionary words" if has_word_list() else
                f"ranked by {language} n-gram fitness; the share is of letters in English dictionary words")
     print(f"\n{BOLD}Best solutions{RESET} {GREY}({ranking}; "
           f"'?' = a {'letter' if letters else 'symbol'} nothing fixed){RESET}")

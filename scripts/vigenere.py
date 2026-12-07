@@ -17,7 +17,8 @@ from ngram_scoring import (
 )
 from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, RESET, banner
 
-dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 RESULTS_TITLE = "Vigenere Cipher Brute-Force Results"
 
 
@@ -69,7 +70,7 @@ attack_support.register_kernel(decrypt_vigenere, vigenere_rule)
 
 def run_dictionary_attack(ciphertext: str, alphabet_str: str, expected_freqs, config: Dict):
     """Every word of the word list as the key (attack_support.dictionary_attack)."""
-    return attack_support.dictionary_attack(decrypt_vigenere, dictionary_path, ciphertext, alphabet_str,
+    return attack_support.dictionary_attack(decrypt_vigenere, word_list_path(dictionary_path), ciphertext, alphabet_str,
                                             expected_freqs, config)
 
 

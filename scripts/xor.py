@@ -7,8 +7,8 @@ from native import periodic_engine
 # ANSI color codes for terminal output
 from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
 
-# Hardcoded path for words_alpha.txt
-WORDLIST_PATH = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+WORDLIST_PATH = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 
 def parse_input(input_text, input_format='string'):
     """Parse input based on the specified format: string = the code point of
@@ -69,11 +69,11 @@ def brute_force_with_ioc(ciphertext, min_ioc=0.065, max_ioc=0.07, perform_freq_a
     session language's model) of every word run in C (cct_xor_dict);
     utils.word_list_attack keeps the IoC-window hits and the
     utils.KEEP_OUTSIDE_WINDOW lowest-cost non-blank results outside it."""
-    if not os.path.exists(WORDLIST_PATH):
-        print(f"{RED}Error: '{WORDLIST_PATH}' not found in the current directory.{RESET}")
+    if not os.path.exists(word_list_path(WORDLIST_PATH)):
+        print(f"{RED}Error: '{word_list_path(WORDLIST_PATH)}' not found in the current directory.{RESET}")
         return []
     try:
-        words, keys = attack_support.read_ascii_keys(WORDLIST_PATH)
+        words, keys = attack_support.read_ascii_keys(word_list_path(WORDLIST_PATH))
     except Exception as e:
         print(f"{RED}Error reading wordlist: {e}{RESET}")
         return []

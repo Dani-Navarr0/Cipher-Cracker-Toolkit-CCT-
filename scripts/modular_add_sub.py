@@ -7,8 +7,8 @@ from native import periodic_engine
 # ANSI color codes for terminal output
 from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
 
-# Hardcoded path for words_alpha.txt
-WORDLIST_PATH = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+WORDLIST_PATH = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 
 def parse_input(input_text, input_format='string', custom_alphabet=None):
     """Parse input based on the specified format and alphabet.
@@ -133,14 +133,14 @@ def brute_force_with_ioc(ciphertext, operation, modulus, base_index, custom_alph
     language's model) of every word run in C (cct_modular_dict);
     utils.word_list_attack keeps the IoC-window hits and the
     utils.KEEP_OUTSIDE_WINDOW lowest-cost results outside it."""
-    if not os.path.exists(WORDLIST_PATH):
-        print(f"{RED}Error: '{WORDLIST_PATH}' not found in the current directory.{RESET}")
+    if not os.path.exists(word_list_path(WORDLIST_PATH)):
+        print(f"{RED}Error: '{word_list_path(WORDLIST_PATH)}' not found in the current directory.{RESET}")
         return []
     if not 1 <= modulus <= MAX_MODULUS:
         print(f"{RED}The modulus must be between 1 and {MAX_MODULUS:,}.{RESET}")
         return []
     try:
-        words, keys = attack_support.read_ascii_keys(WORDLIST_PATH)
+        words, keys = attack_support.read_ascii_keys(word_list_path(WORDLIST_PATH))
     except Exception as e:
         print(f"{RED}Error reading wordlist: {e}{RESET}")
         return []
@@ -332,8 +332,8 @@ def run():
                 return
             
             # Check if wordlist exists
-            if not os.path.exists(WORDLIST_PATH):
-                print(f"{RED}Error: '{WORDLIST_PATH}' not found in the current directory.{RESET}")
+            if not os.path.exists(word_list_path(WORDLIST_PATH)):
+                print(f"{RED}Error: '{word_list_path(WORDLIST_PATH)}' not found in the current directory.{RESET}")
                 return
             
             min_ioc = 0.065

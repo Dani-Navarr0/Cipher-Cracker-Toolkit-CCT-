@@ -22,7 +22,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
 
 import ngram_scoring  # noqa: E402
 from annealing import Fitness, Schedule  # noqa: E402
-from ngram_scoring import score_text, text_to_codes  # noqa: E402
+from ngram_scoring import score_text, text_to_codes, word_list_path  # noqa: E402
 from utils.utils import calculate_ioc  # noqa: E402
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -361,7 +361,7 @@ class DictionaryAttackTests(unittest.TestCase):
     def setUpClass(cls):
         import attack_support
         import vigenere
-        cls.words = list(attack_support.load_dictionary(vigenere.dictionary_path, ALPHABET)[:2300])
+        cls.words = list(attack_support.load_dictionary(word_list_path(vigenere.dictionary_path), ALPHABET)[:2300])
         cls.words[1234] = "LANTERN"
         cls.model = model(4)
 
@@ -415,7 +415,7 @@ class DictionaryAttackTests(unittest.TestCase):
         import porta
         import vigenere
         for alphabet in OTHER_ALPHABETS:
-            words = [w for w in attack_support.load_dictionary(vigenere.dictionary_path, alphabet)[:2100]]
+            words = [w for w in attack_support.load_dictionary(word_list_path(vigenere.dictionary_path), alphabet)[:2100]]
             words[700] = "LANTERN" if "L" in alphabet else "TEA"
             for module, decrypt, encrypt in ((vigenere, vigenere.decrypt_vigenere, vigenere_encrypt),
                                              (beaufort, beaufort.decrypt_beaufort, beaufort_encrypt),
@@ -512,7 +512,7 @@ class GronsfeldExhaustiveTests(unittest.TestCase):
 class WordListAttackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with open(os.path.join(ROOT, "scripts", "data", "words_alpha.txt"), encoding="utf-8") as handle:
+        with open(os.path.join(ROOT, "Dictionaries", "english.txt"), encoding="utf-8") as handle:
             lines = handle.read().splitlines()
         rng = random.Random(11)
         words = lines[:150] + rng.sample(lines, 2500) + ["lantern", "Lantern", "café", "e-mail", "  spaced  ",

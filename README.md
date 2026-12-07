@@ -1,6 +1,6 @@
 # Cipher Cracker Toolkit (CCT)
 
-An open source comprehensive, powerful command-line toolkit for classical cryptanalysis, cipher breaking, and automated brute-forcing. Designed for cryptography enthusiasts.
+An open source, comprehensive, powerful command-line toolkit for classical cryptanalysis, cipher breaking, and automated brute-forcing. Designed for cryptography enthusiasts.
 
 <img width="1534" height="675" alt="image" src="https://github.com/user-attachments/assets/1f5ed6a2-2b08-471b-a8dd-0981b83fe34b" />
 
@@ -34,14 +34,14 @@ Menu numbers are in parentheses.
 * **Crib Columnar Search** (62): plaintext letters known at known positions; tests every column order with a periodic key exhaustively (in C, or on a GPU from width 9) and lists the hypotheses on which enough known letters agree to rule out chance.
 * **Utilities:** Text Formatter (81), Keyword Alphabet (82), Matrix Generator (83).
 
-**Symbols, numbers and languages.** Tools 1-5 and 11-14 read ciphertexts written with digits, signs or numbers: digits that touch letters are read one per character, numbers written apart as one symbol each (the tool shows the reading and lets you change it). Rail Fence (41) moves every character, Modular Add / Subtract (74) and XOR (75) accept numbers separated by `.` `,` `;` `/` or dashes, and the Text Formatter (81) can keep letters and digits, fold accents, count the distinct symbols, turn numbers into letters with an offset and back, and reverse each word. Key `L` in the menu sets the session language (English and 17 others with 5-gram models); every tool's default model and the analyzer's same-length references follow it.
+**Symbols, numbers and languages.** Tools 1-5 and 11-14 read ciphertexts written with digits, signs or numbers: digits that touch letters are read one per character, numbers written apart as one symbol each (the tool shows the reading and lets you change it). Rail Fence (41) moves every character, Modular Add / Subtract (74) and XOR (75) accept numbers separated by `.` `,` `;` `/` or dashes, and the Text Formatter (81) can keep letters and digits, fold accents, count the distinct symbols, turn numbers into letters with an offset and back, and reverse each word. Key `L` in the menu sets the session language (English and 17 others with 5-gram models); every tool's default model, word list (`Dictionaries/`, from the Leipzig Corpora Collection) and the analyzer's same-length references follow it.
 
 Scoring uses the AZdecrypt n-gram models in `N-grams`: English 5-grams by default; tools 13, 22, 25 and 44 let you choose any model (English sizes 2-6 or another language), and Crib Dragging (33) and the Word Pattern Attack's word scores (14) use English 3-grams. By default the annealers maximise the mean n-gram log score × letter-entropy^0.5 (1.5 for homophonic keys). Measurements and design notes are in [docs/CHANGES_REPORT.md](docs/CHANGES_REPORT.md) (its sections 1-8 use the menu numbers of their time).
 
 ## Limitations
 
 * **Symbols:** tools 1-5, 11-14, 41 and 74-75 read digits, signs and numbers; the other tools read the letters A-Z (22, 23 and 25 take any alphabet of 1-256 symbols, Playfair's dictionary and decrypt modes a 6x6 grid). Numbers written without separators (`24716727`) cannot be split automatically.
-* **Languages:** only English has n-gram sizes 2-6 and a word list (dictionary attacks, tool 14); the other languages have 5-grams. Some first-guess statistics stay English (Hill's row stage, the Gromark primer screen, frequency seeding). Short texts in telegram style or mixing languages can score a wrong key above the right one.
+* **Languages:** only English has n-gram sizes 2-6; the other languages have 5-grams and a word list of the 24,700-48,400 commonest words of one Leipzig news corpus (`Dictionaries/`), so rarer words and names are missing from their dictionary attacks. Some first-guess statistics stay English (Hill's row stage, the Gromark primer screen, frequency seeding). Short texts in telegram style or mixing languages can score a wrong key above the right one.
 * **Two-Layer Solver:** texts under about 200 letters and wide transpositions are much harder (planted 400-600-letter tests with the former Python engine, 1,500,000 steps per run: width 12 solved in 2 of 5 runs, width 16 in 1 of 5); it warns below 150 letters.
 * **Trifid** is solvable but not reliably: 12 of 96 runs solved planted 300-letter texts (period 7), so the menu runs 16 per period by default. Its 27th symbol is `+`.
 * **Gromark:** only 3 of 8 planted 100-letter texts were solved, and tool 71's 78-letter test text is not.

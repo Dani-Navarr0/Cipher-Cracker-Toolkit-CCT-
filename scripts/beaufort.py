@@ -7,7 +7,8 @@ from periodic_solver import CANNOT_START, solve_periodic
 from ngram_scoring import default_ngram_path, load_ngram_scores, score_text
 from theme import RED, YELLOW, BLUE, CYAN, GREY, RESET, banner
 
-dictionary_path = os.path.join(os.path.dirname(__file__), "data", "words_alpha.txt")
+from ngram_scoring import word_list_path  # noqa: E402
+dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
 RESULTS_TITLE = "Beaufort Cipher Brute-Force Results"
 
 
@@ -48,7 +49,7 @@ attack_support.register_kernel(decrypt_beaufort, beaufort_rule)
 
 def run_dictionary_attack(ciphertext: str, alphabet_str: str, expected_freqs, config: Dict):
     """Every word of the word list as the key (attack_support.dictionary_attack)."""
-    return attack_support.dictionary_attack(decrypt_beaufort, dictionary_path, ciphertext, alphabet_str,
+    return attack_support.dictionary_attack(decrypt_beaufort, word_list_path(dictionary_path), ciphertext, alphabet_str,
                                             expected_freqs, config)
 
 
