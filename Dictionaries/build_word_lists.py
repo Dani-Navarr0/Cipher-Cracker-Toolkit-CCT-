@@ -15,12 +15,12 @@ import unicodedata
 
 MIN_COUNT = 3
 CORPORA = {
-    "croatian": "hrv_news_2020_100K", "czech": "ces_news_2023_100K", "danish": "dan_news_2022_100K",
-    "dutch": "nld_news_2023_100K", "finnish": "fin_news_2022_100K", "french": "fra_news_2023_100K",
-    "german": "deu_news_2023_100K", "hungarian": "hun_news_2023_100K", "indonesian": "ind_news_2023_100K",
-    "italian": "ita_news_2023_100K", "polish": "pol_news_2023_100K", "portuguese": "por_news_2023_100K",
-    "romanian": "ron_news_2022_100K", "slovak": "slk_news_2020_100K", "slovenian": "slv_news_2020_100K",
-    "spanish": "spa_news_2023_100K", "swedish": "swe_news_2023_100K",
+    "croatian": "hrv_news_2020_1M", "czech": "ces_news_2023_1M", "danish": "dan_news_2021_1M",
+    "dutch": "nld_news_2023_1M", "finnish": "fin_news_2022_1M", "french": "fra_news_2023_1M",
+    "german": "deu_news_2023_1M", "hungarian": "hun_news_2023_1M", "indonesian": "ind_news_2023_1M",
+    "italian": "ita_news_2023_1M", "polish": "pol_news_2023_1M", "portuguese": "por_news_2023_1M",
+    "romanian": "ron_news_2022_1M", "slovak": "slk_newscrawl_2016_1M", "slovenian": "slv_news_2020_1M",
+    "spanish": "spa_news_2023_1M", "swedish": "swe_news_2023_1M",
 }
 _SPECIAL = str.maketrans({"ß": "ss", "œ": "oe", "æ": "ae", "ø": "o", "ł": "l", "đ": "d", "ı": "i", "þ": "th",
                           "ð": "d"})
