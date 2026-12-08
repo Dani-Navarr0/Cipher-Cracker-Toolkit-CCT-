@@ -6,7 +6,7 @@ from attack_support import highlight_phrases
 from periodic_solver import CANNOT_START, MAX_ALPHABET, solve_periodic
 from native import periodic_engine
 from ngram_scoring import DEFAULT_NGRAM_SIZE, default_ngram_path, load_ngram_scores, select_ngram_path
-from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, GREY, RESET, banner, rule, section, option
 from utils import utils   # utils.calculate_ioc is the toolkit's text IoC
 
 
@@ -82,7 +82,7 @@ def process_exhaustive_batch(args):
     return rows
 
 def run_exhaustive_attack(ciphertext: str, alphabet: str, expected_freqs: Dict):
-    print(f"\n{BLUE}--- Exhaustive Brute-Force Attack ---{RESET}")
+    section("Exhaustive Brute-Force Attack")
     try:
         key_length = int(input("Enter the exact key length to test (e.g., 5): "))
         if key_length <= 0 or key_length > 8:
@@ -123,7 +123,7 @@ def run_exhaustive_attack(ciphertext: str, alphabet: str, expected_freqs: Dict):
         for r in results: r['matched_phrases'] = [w for w in known_plaintexts if w.lower() in r['decrypted']]
         results.sort(key=lambda x: (-(len(x['matched_phrases'])), x['score'], -x['ioc']))
         
-        print(f"\n{YELLOW}--- TOP 10 RANKED SOLUTIONS ---{RESET}")
+        section("Top 10 ranked solutions")
         for i, result in enumerate(results[:10]):
             phrase_marker = f" {GREEN}({len(result['matched_phrases'])} words matched){RESET}" if result['matched_phrases'] else ""
             highlighted = highlight_phrases(result['decrypted'], result['matched_phrases'], ignore_spaces=False)
@@ -152,7 +152,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet: str, config: Dict)
                               or default_ngram_path(config.get('ngram_size', DEFAULT_NGRAM_SIZE)))
 
     label = 'Combined' if scoring_mode == '3' else 'IoC' if scoring_mode == '2' else 'N-Gram'
-    print(f"\n{BLUE}--- Simulated Annealing Engine ({label} Scoring, {restarts} restarts x {iterations:,} steps) ---{RESET}")
+    section(f"Simulated Annealing Engine ({label} Scoring, {restarts} restarts x {iterations:,} steps)")
     if scoring_mode in ['2', '3']:
         print(f"{GREY}Target IoC Range: {ioc_range[0]:.4f} - {ioc_range[1]:.4f}{RESET}")
 
@@ -166,8 +166,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet: str, config: Dict)
         print(f"{RED}{CANNOT_START}{RESET}")
         return
 
-    print("\n" + "="*80)
-    print(f"\n{YELLOW}--- TOP RANKED SOLUTIONS (one per restart) ---{RESET}")
+    section("Top ranked solutions (one per restart)")
     seen = set()
     for rank, (key, fitness, _) in enumerate(results, start=1):
         if key in seen:
@@ -176,11 +175,11 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet: str, config: Dict)
         text = gronsfeld_decrypt(ciphertext, key, alphabet)
         print(f"Rank #{rank}: Key: {YELLOW}{key}{RESET} | Fitness: {YELLOW}{fitness:.2f}{RESET} (higher is better) | IoC: {YELLOW}{utils.calculate_ioc(text):.4f}{RESET}")
         print(f"Text: {text.lower()}")
-        print("-" * 60)
+        rule()
 
 # --- MAIN APPLICATION ---
 def run_direct_decrypt(ciphertext: str, alphabet: str):
-    print(f"\n{BLUE}--- Direct Decryption ---{RESET}")
+    section("Direct Decryption")
     key = input("Enter the numeric key: ")
     if not key.isdigit():
         print(f"{RED}Invalid key.{RESET}")
@@ -195,12 +194,13 @@ def run():
     expected_freqs = load_ngram_scores(default_ngram_path())   # the session language's default model
 
     while True:
-        print(f"\n{GREY}{'-'*50}{RESET}")
+        print()
+        rule()
         print("Select an attack mode:")
-        print(f"  ({YELLOW}1{RESET}) Direct Decryption (Known Key)")
-        print(f"  ({YELLOW}2{RESET}) Exhaustive Attack (Key Length <= 8)")
-        print(f"  ({YELLOW}3{RESET}) Simulated Annealing (Unknown Key of any length)")
-        print(f"  ({YELLOW}4{RESET}) Exit")
+        option("1", "Direct Decryption", "(Known Key)")
+        option("2", "Exhaustive Attack", "(Key Length <= 8)")
+        option("3", "Simulated Annealing", "(Unknown Key of any length)")
+        option("4", "Exit")
         choice = input(">> ")
 
         if choice == '1':
@@ -212,9 +212,9 @@ def run():
             config['key_length'] = int(input("Enter exact key length: "))
             
             print(f"\n{GREY}Select Ranking/Optimization Metric:{RESET}")
-            print(f"  ({YELLOW}1{RESET}) Pure N-Grams")
-            print(f"  ({YELLOW}2{RESET}) Pure English IoC Range (Best for Outer-Layer Double Ciphers)")
-            print(f"  ({YELLOW}3{RESET}) Combined (N-Grams weighted by IoC Range) [Recommended]")
+            option("1", "Pure N-Grams")
+            option("2", "Pure English IoC Range", "(Best for Outer-Layer Double Ciphers)")
+            option("3", "Combined", "(N-Grams weighted by IoC Range) [Recommended]")
             config['scoring_mode'] = input(">> ").strip() or '3'
             
             if config['scoring_mode'] in ['1', '3']:

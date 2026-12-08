@@ -320,7 +320,7 @@ class MergedHelperTests(unittest.TestCase):
             if len(expected) == 1 and "longer" in expected[0]:
                 self.assertEqual(lines, expected)
             else:
-                self.assertEqual(lines[4:], expected, crib)     # after the two heading lines
+                self.assertEqual(lines[5:], expected, crib)     # after the section heading and its rule
 
     def test_removed_duplicates_are_gone(self):
         import Gronsfeld

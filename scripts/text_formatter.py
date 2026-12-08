@@ -10,7 +10,7 @@ import re
 import unicodedata
 
 import symbols as sy
-from theme import GREEN, GREY, RED, RESET, YELLOW, banner
+from theme import GREEN, GREY, RED, RESET, YELLOW, banner, option
 
 _LIGATURES = str.maketrans({"Œ": "OE", "œ": "oe", "Æ": "AE", "æ": "ae"})
 _NUMBER = re.compile(r"\d+")
@@ -122,15 +122,15 @@ def run():
     if not text: return
     
     print(f"\n{YELLOW}Available Operations:{RESET}")
-    print(f"({YELLOW}1{RESET}) Strip everything except letters (Uppercase)")
-    print(f"({YELLOW}2{RESET}) Remove spaces only")
-    print(f"({YELLOW}3{RESET}) Format into blocks of 5 (Standard Crypto Format)")
-    print(f"({YELLOW}4{RESET}) Reverse the text")
-    print(f"({YELLOW}5{RESET}) Keep letters and digits only (Uppercase)")
-    print(f"({YELLOW}6{RESET}) Fold accents (é -> e, œ -> oe, æ -> ae)")
-    print(f"({YELLOW}7{RESET}) List the distinct symbols with their counts")
-    print(f"({YELLOW}8{RESET}) Numbers to letters (A = 1 + offset)")
-    print(f"({YELLOW}9{RESET}) Letters to numbers (A = 1 + offset)")
+    option("1", "Strip everything except letters", "(Uppercase)")
+    option("2", "Remove spaces only")
+    option("3", "Format into blocks of 5", "(Standard Crypto Format)")
+    option("4", "Reverse the text")
+    option("5", "Keep letters and digits only", "(Uppercase)")
+    option("6", "Fold accents", "(é -> e, œ -> oe, æ -> ae)")
+    option("7", "List the distinct symbols with their counts")
+    option("8", "Numbers to letters", "(A = 1 + offset)")
+    option("9", "Letters to numbers", "(A = 1 + offset)")
     print(f"({YELLOW}10{RESET}) Reverse each word (an elided prefix such as l' or d' stays in front)")
     
     choice = input(f"{GREY}Selection: {RESET}").strip()

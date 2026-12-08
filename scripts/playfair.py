@@ -15,7 +15,7 @@ from functools import lru_cache
 from typing import Dict, List, Tuple
 
 from ngram_scoring import current_language, default_ngram_path, load_ngram_scores
-from theme import RED, GREEN, YELLOW, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, GREY, RESET, banner, section
 
 # Default Playfair alphabet
 DEFAULT_ALPHABET = "ABCDEFGHIKLMNOPQRSTUVWXYZ"
@@ -266,7 +266,7 @@ def keyword_attack(ciphertext: str, words: List[str], alphabet: str = DEFAULT_AL
 
 def run_dictionary_attack(ciphertext: str, alphabet: str):
     import cipher_profile as cp
-    print(f"\n{YELLOW}--- Dictionary Attack (every word as the keyword, scored in C) ---{RESET}")
+    section("Dictionary Attack (every word as the keyword, scored in C)")
     crib_input = input("Known plaintext words, all must occur (comma-separated, optional): ").upper()
     cribs = [p.strip() for p in crib_input.split(",") if p.strip()]
     extra_input = input("Extra keys to try besides the word list (comma-separated, optional): ").upper()
@@ -306,7 +306,7 @@ def run_dictionary_attack(ciphertext: str, alphabet: str):
 
 
 def run_direct_decrypt(ciphertext: str, alphabet: str):
-    print(f"\n{YELLOW}--- Direct Playfair Decryption ---{RESET}")
+    section("Direct Playfair Decryption")
     key = input(f"{GREY}Enter the key: {RESET}").upper()
 
     if not key:

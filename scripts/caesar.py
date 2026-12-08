@@ -20,7 +20,7 @@ import sys
 
 import symbols as sy
 from ngram_scoring import current_language, default_ngram_path, load_ngram_scores, score_text
-from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, GREY, RESET, banner, section, option
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:       # run directly (python scripts/caesar.py or affine.py): utils/ is in the root
@@ -214,7 +214,7 @@ def solve_numbers(text, affine=False, alphabet="", top=5, model=None):
     if count < model.size:
         print(f"{YELLOW}Fewer than {model.size} numbers: the {model.size}-gram score needs {model.size} letters, "
               f"so the order below means nothing.{RESET}")
-    print(f"{YELLOW}--- Top {min(top, len(readings))} readings ---{RESET}")
+    section(f"Top {min(top, len(readings))} readings")
     for rank, reading in enumerate(readings[:top], start=1):
         same = reading['same']
         also = f" {GREY}(the same letters under {same} other key{'s' if same > 1 else ''}){RESET}" if same else ""
@@ -245,10 +245,10 @@ def run():
     # Display mode options (mode 3 only for texts with digits)
     with_numbers = any(char.isdecimal() for text in ciphertexts for char in text)
     print(f"\n{RESET}Choose a mode:")
-    print(f"  ({YELLOW}1{RESET}) Decrypt with a specific shift value")
-    print(f"  ({YELLOW}2{RESET}) Brute-force all possible shifts and rank results")
+    option("1", "Decrypt with a specific shift value")
+    option("2", "Brute-force all possible shifts and rank results")
     if with_numbers:
-        print(f"  ({YELLOW}3{RESET}) Numbers as letter positions (A=1 B=2 ..., any offset or direction)")
+        option("3", "Numbers as letter positions", "(A=1 B=2 ..., any offset or direction)")
         numeric = sum(1 for text in ciphertexts if reads_as_numbers(text))
         if numeric:
             which = "The input reads" if len(ciphertexts) == 1 else f"{numeric} of the {len(ciphertexts)} inputs read"
@@ -262,7 +262,7 @@ def run():
         current_text = raw_text.upper()
         display_sample = current_text[:40] + "..." if len(current_text) > 40 else current_text
 
-        print(f"\n{BLUE}=== Processing Input #{i+1}: {display_sample} ==={RESET}")
+        section(f"Processing Input #{i+1}: {display_sample}")
 
         if mode_choice == '1':
             while True:
@@ -277,7 +277,7 @@ def run():
 
         elif mode_choice == '2':
             results = brute_force_caesar(current_text, alphabet)
-            print(f"{YELLOW}--- Top 3 Results ---{RESET}")
+            section("Top 3 Results")
             for res in results[:3]:
                 print(f"Shift {res['shift']:<2} | IoC: {res['ioc']:.4f} | N-gram: {res['bigram_score']:.2f} | {res['text'][:50]}...")
 

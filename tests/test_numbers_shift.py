@@ -245,7 +245,7 @@ class NumberRankingTests(unittest.TestCase):
         text = encode(PLAIN, lambda c: ALPHABET.index(c) + 1)
         with english_session():
             printed = run_scripted(caesar, ["1", text, "", "3"])
-        self.assertIn("(3)", printed)
+        self.assertIn("[3]", printed)
         self.assertIn("The input reads as numbers", printed)
         self.assertIn("   " + encode(PLAIN, lambda c: c), printed)      # best reading, laid over the text
 
@@ -299,7 +299,7 @@ class LetterModeTests(unittest.TestCase):
         cipher = reference_caesar_decipher(PLAIN, -3, ALPHABET).upper()
         with english_session():
             printed = run_scripted(caesar, ["1", cipher, "", "2"])
-        self.assertNotIn("(3)", printed)
+        self.assertNotIn("[3] Numbers as letter positions", printed)
         self.assertIn("Enter your choice (1 or 2): ", printed)
         self.assertIn(f"| {PLAIN.lower()[:50]}...", printed)
         with english_session():

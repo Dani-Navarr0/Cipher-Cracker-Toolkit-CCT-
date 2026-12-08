@@ -3,7 +3,6 @@ dictionary and double-exhaustive searches (native/layered_columnar.c) and the
 single/double annealing (the layered engine, native/layered_engine.c).
 Python keeps the menus, the key <-> column-order conversions, the one-shot
 decryptions of the results and the output."""
-import os
 import math
 import re
 import threading
@@ -14,7 +13,7 @@ from ngram_scoring import codes_to_text, default_ngram_path, load_ngram_scores, 
 from transposition_core import keyword_order, make_decryptor, order_to_keyword
 from annealing import Fitness, Schedule
 from layered import LayeredSolver, TranspositionLayer
-from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner, option
+from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner, clear_screen, option, rule, section
 from utils.utils import calculate_ioc
 
 STANDARD = "write_rows_read_cols"     # the layout of every search in this tool
@@ -44,7 +43,7 @@ def save_results_to_file(results: List[Dict], filename: str):
 def print_letter_frequencies(text: str):
     """Counts of the letters A-Z in ``text``, most frequent first (percentages of
     all its letters)."""
-    print("\n--- Frequency Analysis ---")
+    section("Frequency Analysis")
     text = ''.join(filter(str.isalpha, text.upper()))
     total = len(text)
     if total == 0:
@@ -56,7 +55,7 @@ def print_letter_frequencies(text: str):
     for char, count in sorted_freqs:
         percentage = (count / total) * 100
         print(f"{char}: {count:<4} ({percentage:.2f}%)")
-    print("-" * 25)
+    rule()
 
 
 # --- CORE DECRYPTION AND PROCESSING ---
@@ -221,7 +220,7 @@ def run_bruteforce(keys_to_test: List[str], ciphertext: str, required_words: Lis
             x['bigram_score'], -x['ioc']
         ))
 
-        print(f"\n{YELLOW}--- RANKED SOLUTIONS FOUND ---{RESET}")
+        section("Ranked solutions found")
         for result in all_results[:20]:
             plaintext_lower = result['plaintext'].lower()
             has_all_words = all(word.lower() in plaintext_lower for word in required_words)
@@ -247,7 +246,7 @@ def _ask_letters():
 
 
 def dictionary_attack():
-    print(f"\n{BLUE}--- Dictionary Attack ---{RESET}")
+    section("Dictionary Attack")
     ciphertext = _ask_letters()
     required_words_input = input("Enter known plaintext words to prioritize (comma-separated, optional): ")
     required_words = [word.strip() for word in required_words_input.split(",")] if required_words_input else []
@@ -263,7 +262,7 @@ def dictionary_attack():
         print(f"{RED}Error: Dictionary not found at '{word_list_path(dictionary_path)}'.{RESET}")
 
 def exhaustive_attack():
-    print(f"\n{BLUE}--- Exhaustive Permutation Attack ---{RESET}")
+    section("Exhaustive Permutation Attack")
     ciphertext = _ask_letters()
     required_words_input = input("Enter known plaintext words to prioritize (comma-separated, optional): ")
     required_words = [word.strip() for word in required_words_input.split(",")] if required_words_input else []
@@ -286,7 +285,7 @@ def exhaustive_attack():
                    precomputed=exhaustive_results(ciphertext, key_len, required_words))
 
 def direct_decrypt():
-    print(f"\n{BLUE}--- Direct Decrypt ---{RESET}")
+    section("Direct Decrypt")
     from transposition_core import parse_column_key
     from layered import TRANSPOSITION_MODES
     ciphertext = "".join(ch for ch in input("Enter ciphertext: ").upper() if "A" <= ch <= "Z")
@@ -308,10 +307,11 @@ def direct_decrypt():
     plaintext = make_decryptor(ciphertext, len(order), mode)(order).decode("latin-1")
     highlighted_plaintext = highlight_phrases(plaintext, required_words)
 
-    print(f"\n{GREY}---------------------------------{RESET}")
+    print()
+    rule()
     print(f"Read order: {YELLOW}{order}{RESET} | as a key: {YELLOW}{order_to_keyword(order)}{RESET} | {TRANSPOSITION_MODES[mode]}")
     print(f"Plaintext: {GREEN}{highlighted_plaintext}{RESET}")
-    print(f"{GREY}---------------------------------{RESET}")
+    rule()
 
 def double_exhaustive_results(ciphertext: str, key_len1: int, key_len2: int):
     """Double columnar (key 1 applied first, both write rows / read columns):
@@ -342,7 +342,7 @@ def double_exhaustive_attack():
     Performs an exhaustive search for a double columnar transposition cipher,
     allowing for two different key lengths (in C).
     """
-    print(f"\n{BLUE}--- Double Exhaustive Attack (Variable Length) ---{RESET}")
+    section("Double Exhaustive Attack (Variable Length)")
     ciphertext = _ask_letters()
     required_words_input = input("Enter known plaintext words to highlight (comma-separated, optional): ")
     required_words = [word.strip() for word in required_words_input.split(",")] if required_words_input else []
@@ -365,8 +365,7 @@ def double_exhaustive_attack():
     print(f"Testing {YELLOW}{total_combinations:,}{RESET} key combinations "
           f"({math.factorial(key_len1):,} for key1 x {math.factorial(key_len2):,} for key2) in C...")
     best_result = double_exhaustive_results(ciphertext, key_len1, key_len2)
-    print("\n" + "="*80)
-    print(f"\n{YELLOW}--- FINAL BEST RESULT ---{RESET}")
+    section("Final best result")
     if best_result:
         highlighted_decrypted = highlight_phrases(best_result['plaintext'], required_words)
         print(f"Keys: {YELLOW}({best_result['key1']}, {best_result['key2']}){RESET}")
@@ -412,7 +411,7 @@ def simulated_annealing_attack_single():
     """
     Attempts to break a single columnar transposition cipher using simulated annealing.
     """
-    print(f"\n{BLUE}--- Simulated Annealing Attack (Single Key) ---{RESET}")
+    section("Simulated Annealing Attack (Single Key)")
     ciphertext = input("Enter ciphertext: ").upper().replace(" ", "")
     required_words_input = input("Enter known plaintext words to highlight (comma-separated, optional): ")
     required_words = [word.strip() for word in required_words_input.split(",")] if required_words_input else []
@@ -435,8 +434,7 @@ def simulated_annealing_attack_single():
         print(f"{RED}Key length must be at most 64 (the C engine's limit) and the text length.{RESET}")
         return
     keys, plaintext, cost = anneal_columnar(ciphertext, [key_len], iterations, restarts)
-    print("\n" + "="*80)
-    print(f"\n{YELLOW}--- FINAL BEST RESULT ---{RESET}")
+    section("Final best result")
     print(f"Key: {YELLOW}{keys[0]}{RESET}")
     print(f"N-gram Score: {YELLOW}{cost:.2f}{RESET} (Lower is better)")
     print(f"IoC: {YELLOW}{calculate_ioc(plaintext):.4f}{RESET}")
@@ -447,7 +445,7 @@ def simulated_annealing_attack_double():
     """
     Attempts to break a double columnar transposition cipher using simulated annealing.
     """
-    print(f"\n{BLUE}--- Simulated Annealing Attack (Double Key) ---{RESET}")
+    section("Simulated Annealing Attack (Double Key)")
     ciphertext = input("Enter ciphertext: ").upper().replace(" ", "")
     required_words_input = input("Enter known plaintext words to highlight (comma-separated, optional): ")
     required_words = [word.strip() for word in required_words_input.split(",")] if required_words_input else []
@@ -480,8 +478,7 @@ def simulated_annealing_attack_double():
         print(f"{RED}Key length must be at most 64 (the C engine's limit) and the text length.{RESET}")
         return
     keys, plaintext, cost = anneal_columnar(ciphertext, [key_len1, key_len2], iterations, restarts)
-    print("\n" + "="*80)
-    print(f"\n{YELLOW}--- FINAL BEST RESULT ---{RESET}")
+    section("Final best result")
     print(f"Keys: {YELLOW}({keys[0]}, {keys[1]}){RESET}")
     print(f"N-gram Score: {YELLOW}{cost:.2f}{RESET} (Lower is better)")
     print(f"IoC: {YELLOW}{calculate_ioc(plaintext):.4f}{RESET}")
@@ -515,7 +512,7 @@ def run():
             print(f"{RED}Invalid choice, please try again.{RESET}")
         
         input(f"\n{GREY}Press Enter to return to the main menu...{RESET}")
-        os.system('cls' if os.name == 'nt' else 'clear')
+        clear_screen()
 
 if __name__ == "__main__":
     run()

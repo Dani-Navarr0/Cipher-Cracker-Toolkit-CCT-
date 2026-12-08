@@ -15,7 +15,7 @@ from ngram_scoring import (
     select_ngram_path,
     select_spacing_model_path,
 )
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, CYAN, GREY, RESET, banner, section, option
 
 from ngram_scoring import word_list_path  # noqa: E402
 dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
@@ -106,7 +106,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
     spacing_model = config.get('spacing_model', None)
 
     if isinstance(selected_ngram_path, (str, Path)):
-        print(f"\n{BLUE}--- Simulated Annealing Engine (Vigenère) ---{RESET}")
+        section("Simulated Annealing Engine (Vigenère)")
         print(f"{GREY}Loading N-gram model from: {YELLOW}{Path(selected_ngram_path).name}{RESET}")
         ngram_model = load_ngram_scores(selected_ngram_path)
     else:
@@ -134,10 +134,10 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
 
     for kl in range(min_kl, max_kl + 1):
         if min_kl != max_kl:
-            print(f"\n{CYAN}================ KEY LENGTH {kl} (Range: {min_kl}-{max_kl}) ================{RESET}")
+            section(f"Key length {kl} (range {min_kl}-{max_kl})")
 
         for i in range(runs):
-            print(f"\n{YELLOW}--- KEY LENGTH {kl} | PASS {i+1} OF {runs} ---{RESET}")
+            section(f"Key length {kl}, pass {i+1} of {runs}")
             start_time = time.time()
             results = solve_periodic(ciphertext, alphabet, alphabet, kl, vigenere_rule, ngram_model, schedule,
                                      entropy_weight=ent_weight, report=report)
@@ -158,7 +158,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
 
     final_ioc = calculate_ioc(overall_best_text)
 
-    print(f"\n{YELLOW}================ FINAL BEST RESULT ================{RESET}")
+    section("Final best result")
     print(f"Key:           {YELLOW}{overall_best_key}{RESET} (Length: {overall_best_kl})")
     print(f"Fitness Score: {GREEN}{overall_best_score:.2f}{RESET}")
     print(f"Final IoC:     {GREEN}{final_ioc:.4f}{RESET}")
@@ -222,12 +222,12 @@ def run():
         print(f"  Active Alphabet(s): {YELLOW}{', '.join(alphabet_strs)}{RESET}")
         
         print(f"\n{GREY}Select Action:{RESET}")
-        print(f"  ({YELLOW}1{RESET}) Direct Decryption (Known Key)")
-        print(f"  ({YELLOW}2{RESET}) Dictionary Attack (Key is an English word)")
-        print(f"  ({YELLOW}3{RESET}) Simulated Annealing (Unknown Key of exact length or range)")
-        print(f"  ({YELLOW}C{RESET}) Change Ciphertext(s)")
-        print(f"  ({YELLOW}A{RESET}) Change/Add Alphabet(s)")
-        print(f"  ({YELLOW}Q{RESET}) Quit to Main Menu")
+        option("1", "Direct Decryption", "(Known Key)")
+        option("2", "Dictionary Attack", "(Key is an English word)")
+        option("3", "Simulated Annealing", "(Unknown Key of exact length or range)")
+        option("C", "Change Ciphertext(s)")
+        option("A", "Change/Add Alphabet(s)")
+        option("Q", "Quit to Main Menu")
         mode = input(">> ").strip().upper()
 
         if mode == 'Q':
@@ -319,7 +319,7 @@ def run():
                 continue
 
         # 4. Execute Batch for every cipher across every alphabet
-        print(f"\n{BLUE}=== Starting Batch Processing ({len(ciphertexts)} item(s), {len(alphabet_strs)} alphabet(s)) ==={RESET}")
+        section(f"Starting Batch Processing ({len(ciphertexts)} item(s), {len(alphabet_strs)} alphabet(s))")
         
         for i, ciphertext in enumerate(ciphertexts):
             display_sample = ciphertext.replace("\n", "")[:40]

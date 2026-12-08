@@ -1,7 +1,7 @@
 from utils.utils import get_input_ciphertexts
 
 from crib_drag import key_fragment
-from theme import RED, GREEN, YELLOW, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, GREY, RESET, banner, section
 
 def decrypt_running_key(ciphertext: str, key_text: str) -> str:
     key_chars = [k for k in key_text.upper() if "A" <= k <= "Z"]
@@ -33,7 +33,7 @@ def crib_drag(ciphertext: str, crib: str):
         print(f"{RED}Crib is longer than ciphertext!{RESET}")
         return
 
-    print(f"\n{YELLOW}--- Crib Drag Results for '{crib.upper()}' ---{RESET}")
+    section(f"Crib Drag Results for '{crib.upper()}'")
     print(f"{GREY}Showing underlying key snippets if '{crib.upper()}' was at that position:{RESET}\n")
 
     for offset in range(len(ciphertext_chars) - len(crib_chars) + 1):
