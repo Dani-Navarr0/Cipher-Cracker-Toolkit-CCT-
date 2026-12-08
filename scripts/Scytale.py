@@ -4,7 +4,7 @@ spaces is moved; only the letters A-Z are scored (native.screens.symbol_codes)."
 import math
 
 from ngram_scoring import default_ngram_path, load_ngram_scores
-from theme import GREEN, GREY, RED, RESET, YELLOW, banner
+from theme import GREEN, GREY, RED, RESET, YELLOW, banner, section, option
 from utils.utils import calculate_ioc
 
 
@@ -115,8 +115,8 @@ def run():
     ciphertext = input(f"Enter the ciphertext: {GREEN}").upper().replace(" ", "")
     
     print(f"\n{RESET}Choose a mode:")
-    print(f"  ({YELLOW}1{RESET}) Decrypt with a specific key")
-    print(f"  ({YELLOW}2{RESET}) Try every key and rank the results")
+    option("1", "Decrypt with a specific key")
+    option("2", "Try every key and rank the results")
     print(f"{GREY}The key here is the number of grid columns (letters per turn of the strip). Some descriptions "
           f"give the other dimension, the number of rows (turns around the rod); results show both.{RESET}")
     
@@ -150,7 +150,7 @@ def run():
             print(f"{RED}Could not generate any brute-force results.{RESET}")
             return
             
-        print(f"{YELLOW}--- Top 10 Brute-Force Results (Best First) ---{RESET}")
+        section("Top 10 Brute-Force Results (Best First)")
         for i, result in enumerate(results[:10]):
             color = GREEN if i == 0 else ""
             rows = math.ceil(len(result['plaintext']) / result['key'])

@@ -5,7 +5,7 @@ import math
 from collections import Counter
 
 import symbols as sy
-from theme import GREEN, GREY, RED, RESET, YELLOW, banner
+from theme import GREEN, GREY, RED, RESET, YELLOW, banner, rule, section
 
 
 def get_factors(n):
@@ -44,7 +44,7 @@ def analyze_kasiski(ciphertext: str, symbols: bool = False):
     By default only the letters A-Z count (a periodic key skips other
     characters: tools 22-24 call this); ``symbols`` counts every symbol
     (letters, digits, signs or numbers), for ciphers written with them."""
-    print(f"\n{YELLOW}--- Kasiski Examination ---{RESET}")
+    section("Kasiski Examination")
     if not symbols:
         ciphertext = "".join(ch for ch in ciphertext.upper() if "A" <= ch <= "Z")
     tokens = sy.tokenize(ciphertext)
@@ -56,7 +56,7 @@ def analyze_kasiski(ciphertext: str, symbols: bool = False):
     distances = []
     print(f"{GREY}Found Repeating Sequences:{RESET}")
     print(f"{'Sequence':<10} | {'Count':<5} | {'Positions'}")
-    print("-" * 50)
+    rule()
     # Every repeated sequence counts in the statistics; only the display is capped.
     for shown, (seq, positions) in enumerate(sequences.items()):
         if shown < 10:
@@ -65,7 +65,7 @@ def analyze_kasiski(ciphertext: str, symbols: bool = False):
     factor_counts = Counter(f for distance in distances for f in get_factors(distance))
     print(f"\n{YELLOW}Likely Key Lengths (Based on factor frequency):{RESET}")
     print(f"{'Key Length':<12} | {'Occurrences (Factor Score)'}")
-    print("-" * 50)
+    rule()
     # Lengths above 20 are rare for classical periodic ciphers.
     likely_lengths = []
     top_count = factor_counts.most_common(1)[0][1] if factor_counts else 0

@@ -5,7 +5,7 @@ import attack_support
 from annealing import Schedule
 from periodic_solver import CANNOT_START, solve_periodic
 from ngram_scoring import default_ngram_path, load_ngram_scores, score_text
-from theme import RED, YELLOW, BLUE, CYAN, GREY, RESET, banner
+from theme import RED, YELLOW, CYAN, GREY, RESET, banner, section, option
 
 from ngram_scoring import word_list_path  # noqa: E402
 dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
@@ -63,7 +63,7 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
     iterations = config.get('iterations', 200000)
     restarts = config.get('restarts', 3)
 
-    print(f"\n{BLUE}--- Simulated Annealing (Key Len: {key_length}, {restarts} restarts x {iterations:,} steps) ---{RESET}")
+    section(f"Simulated Annealing (Key Len: {key_length}, {restarts} restarts x {iterations:,} steps)")
     alphabet, _ = attack_support.get_alphabet(alphabet_str)
     results = solve_periodic(
         ciphertext, alphabet, alphabet, key_length,
@@ -76,7 +76,6 @@ def run_simulated_annealing_attack(ciphertext: str, alphabet_str: str, expected_
     best_key = results[0][0]
     best_plaintext = decrypt_beaufort(ciphertext, best_key, alphabet_str).upper()
     best_score = score_text(best_plaintext, expected_freqs)
-    print("\n" + "="*60)
     print(f"Final Best Key: {YELLOW}{best_key}{RESET}")
     print(f"N-gram Score: {YELLOW}{best_score:.2f}{RESET} (lower is better)")
     print(f"IoC: {YELLOW}{calculate_ioc(best_plaintext):.4f}{RESET}")
@@ -122,12 +121,12 @@ def run():
         print(f"  Active Alphabet(s): {YELLOW}{', '.join(alphabet_strs)}{RESET}")
         
         print(f"\n{GREY}Select Action:{RESET}")
-        print(f"  ({YELLOW}1{RESET}) Direct Decryption (Known Key)")
-        print(f"  ({YELLOW}2{RESET}) Dictionary Attack (Key is an English word)")
-        print(f"  ({YELLOW}3{RESET}) Simulated Annealing (Unknown Key of known length)")
-        print(f"  ({YELLOW}C{RESET}) Change Ciphertext(s)")
-        print(f"  ({YELLOW}A{RESET}) Change/Add Alphabet(s)")
-        print(f"  ({YELLOW}Q{RESET}) Quit to Main Menu")
+        option("1", "Direct Decryption", "(Known Key)")
+        option("2", "Dictionary Attack", "(Key is an English word)")
+        option("3", "Simulated Annealing", "(Unknown Key of known length)")
+        option("C", "Change Ciphertext(s)")
+        option("A", "Change/Add Alphabet(s)")
+        option("Q", "Quit to Main Menu")
         mode = input(">> ").strip().upper()
 
         if mode == 'Q':
@@ -186,7 +185,7 @@ def run():
                 print(f"{RED}Invalid integer input.{RESET}")
                 continue
 
-        print(f"\n{BLUE}=== Starting Batch Processing ({len(ciphertexts)} item(s), {len(alphabet_strs)} alphabet(s)) ==={RESET}")
+        section(f"Starting Batch Processing ({len(ciphertexts)} item(s), {len(alphabet_strs)} alphabet(s))")
         
         for i, ciphertext in enumerate(ciphertexts):
             display_sample = ciphertext.replace("\n", "")[:40]

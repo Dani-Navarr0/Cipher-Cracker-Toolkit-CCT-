@@ -13,7 +13,7 @@ Model: the cipher letter's position in the keyed alphabet minus the running
 key digit gives the plaintext letter (p = CA.index(c) - d), i.e. tool 34's
 "right" direction (sign +1).
 """
-from theme import GREEN, GREY, RED, RESET, YELLOW, banner
+from theme import RED, RESET, YELLOW, banner, section, option
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 # Known-answer test case (menu 1)
@@ -73,7 +73,7 @@ def decrypt_gromark(ciphertext: str, mixed_alphabet: str, running_key: str, alph
 # --- menu ---
 
 def run_test_case():
-    print(f"\n{GREEN}--- Known-Answer Test Case ---{RESET}")
+    section("Known-Answer Test Case")
     mixed = create_keyed_alphabet(TEST_KEYWORD, ALPHABET)
     running = generate_running_key(TEST_PRIMER, len(TEST_CIPHERTEXT))
     decrypted = decrypt_gromark(TEST_CIPHERTEXT, mixed, running, ALPHABET)
@@ -82,7 +82,7 @@ def run_test_case():
 
 
 def run_direct_decryption():
-    print(f"\n{GREEN}--- Direct Decryption ---{RESET}")
+    section("Direct Decryption")
     ciphertext = input("Enter ciphertext: ").upper()
     keyword = input("Enter keyword: ").upper()
     primer = input("Enter primer (5-digit number): ").strip()
@@ -100,12 +100,11 @@ def run():
     banner("Gromark Cipher", "Keyed alphabet + chain-added numeric primer")
     while True:
         print("\nSelect an option:")
-        print(f"  {YELLOW}1{RESET}) Run Known-Answer Test Case")
-        print(f"  {YELLOW}2{RESET}) Direct Decryption (known keyword and primer)")
-        print(f"  {YELLOW}3{RESET}) Ciphertext-only attack {GREY}(opens tool 34, Gromark Solver: no keyword, "
-              f"word list or crib needed; A-Z only; needs a long text: it does not solve the 78-letter "
-              f"test case of option 1){RESET}")
-        print(f"  {YELLOW}4{RESET}) Exit")
+        option("1", "Run Known-Answer Test Case")
+        option("2", "Direct Decryption", "(known keyword and primer)")
+        option("3", "Ciphertext-only attack", "(opens tool 34, Gromark Solver: no keyword, word list or crib "
+               "needed; A-Z only; needs a long text: it does not solve the 78-letter test case of option 1)")
+        option("4", "Exit")
         choice = input(">> ").strip()
         if choice == '1':
             run_test_case()

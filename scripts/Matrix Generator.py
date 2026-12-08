@@ -1,5 +1,5 @@
 # ANSI color codes for terminal output
-from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner, rule
 
 def get_divisors(n):
     """Return all divisors of n."""
@@ -166,7 +166,8 @@ def run():
         except ValueError:
             print(f"{RED}Invalid input.{RESET}")
     
-    print(f"\n{RED}===================================={RESET}")
+    print()
+    rule()
 
 if __name__ == "__main__":
     run()

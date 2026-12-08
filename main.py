@@ -3,6 +3,8 @@ import sys
 import time
 import random
 import importlib
+import functools
+import subprocess
 import traceback
 
 # Ensure console handles UTF-8 safely
@@ -15,15 +17,28 @@ if hasattr(sys.stdout, 'reconfigure'):
 # Add the 'scripts' directory to the Python path
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts'))
 
-from theme import (  # noqa: E402  (needs the scripts path above)
-    ACCENT, BLUE, BOLD, CYAN, GREEN, GREY, RED, RESET, REVERSE, YELLOW,
-    banner, option, section, strip_ansi,
+import theme  # noqa: E402  (needs the scripts path above)
+from theme import (  # noqa: E402
+    BOLD, CYAN, GREEN, GREY, HEADER, HEADER_HI, LINE, ORANGE, PINK, PURPLE, RED, RESET, SELECTED, YELLOW,
+    banner, gradient, keybar, option, section, strip_ansi,
 )
 import session  # noqa: E402
 
 session.install_input_hook()
 
 VERSION = "2.1"
+AUTHOR = "Daniel Navarro Leiva"
+
+
+@functools.lru_cache(maxsize=1)
+def commit_ref():
+    """Short hash of the latest commit of this checkout ("" outside a git repository)."""
+    try:
+        done = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "log", "-1", "--format=%h"],
+                              capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
 
 # --------------------------------------------------------------------------
 # Menu definition: (number, title, module file, one-line description).
@@ -148,7 +163,14 @@ def load_module(file_name):
 # --------------------------------------------------------------------------
 
 def clear_screen():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    theme.clear_screen()
+
+
+def goodbye():
+    """Leave the navy screen: the terminal's own colours, a cleared screen, one line."""
+    theme.restore_terminal()
+    sys.stdout.write("\033[2J\033[3J\033[H")
+    print(f"{PINK}Goodbye!\033[0m" if PINK else "Goodbye!")
 
 
 def terminal_size():
@@ -217,9 +239,10 @@ def get_key():
 def retro_effect(duration=0.5):
     columns, _ = terminal_size()
     chars = "█▓▒░ ░▒▓█"
+    colours = gradient(8)
     end_time = time.time() + duration
     while time.time() < end_time:
-        print(f"{ACCENT}{''.join(random.choice(chars) for _ in range(columns - 1))}{RESET}", end="\r")
+        print(f"{random.choice(colours)}{''.join(random.choice(chars) for _ in range(columns - 1))}{RESET}", end="\r")
         time.sleep(0.05)
     print(" " * (columns - 1), end="\r")
 
@@ -347,11 +370,11 @@ def render_menu(selected_index, number_buffer, scroll):
     def render(entry):
         kind, payload = entry
         if kind == "header":
-            colour = ACCENT if payload == 0 else BLUE
             name = GRID_CATEGORIES[payload][0]
             tag, _, rest = name.partition(" ")
-            label = f"{tag} {rest.upper()}" if tag[:-1].isdigit() and tag.endswith("x") else name.upper()
-            return pad(f" {colour}{BOLD}{label}{RESET}", cell)
+            if tag[:-1].isdigit() and tag.endswith("x"):
+                return pad(f" {ORANGE}{BOLD}{tag}{RESET} {PINK}{BOLD}{rest.upper()}{RESET}", cell)
+            return pad(f" {PINK}{BOLD}{name.upper()}{RESET}", cell)
         if kind == "item":
             label = f"{str(payload[0]):>2}"
             title = payload[1]
@@ -359,50 +382,62 @@ def render_menu(selected_index, number_buffer, scroll):
                 title = "Change ciphertext"
             title = title[:cell - 8]
             if payload is selected_item:
-                return pad(f"{REVERSE}{BOLD} ▶ {label}  {title} ", cell) + RESET
-            dot = f"{CYAN}•{RESET}" if id(payload) in suggested else " "
-            dim = GREY if not engines_ready and needs_c(payload) else ""
-            return pad(f"  {dot}{YELLOW}{label}{RESET}  {dim}{title}{RESET}", cell)
+                return pad(f"{SELECTED}{BOLD} ► {label}  {title} ", cell) + RESET
+            dot = f"{ORANGE}•{RESET}" if id(payload) in suggested else " "
+            text = GREY if not engines_ready and needs_c(payload) else ""
+            return pad(f"  {dot}{CYAN}{label}{RESET}  {text}{title}{RESET}", cell)
         return " " * cell
 
-    # ---- header: title + language + engine status, then one line saying what to do next
+    # ---- header: title, author, commit + language + engine status, then what to do next
     out = []
     body_rows = max(len(column) for column in columns)
-    status = (f"{GREY}C engines ready{RESET}" if engines_ready else f"{YELLOW}C engines not built: open 91{RESET}")
+    status = (f"{CYAN}C engines ready{RESET}" if engines_ready else f"{ORANGE}C engines not built: open 91{RESET}")
     if rows >= body_rows + len(LOGO) + 8:
-        out += [f"  {ACCENT}{line}{RESET}" for line in LOGO]
-    title = f"  {ACCENT}{BOLD}CIPHER CRACKER TOOLKIT{RESET}  {GREY}v{VERSION}{RESET}"
+        out += [f"  {colour}{line}{RESET}" for colour, line in zip(gradient(len(LOGO)), LOGO)]
+    dot = f" {GREY}·{RESET} "
+    name = f"  {PINK}{BOLD}CIPHER CRACKER TOOLKIT{RESET} {ORANGE}v{VERSION}{RESET}"
+    by = f"{dot}{CYAN}{AUTHOR}{RESET}"
+    commit = f"{dot}{GREY}commit {YELLOW}{commit_ref()}{RESET}" if commit_ref() else ""
     language = language_name()
-    for label in (f"{GREY}Language: {CYAN}{language}{GREY} · {RESET}", f"{CYAN}{language}{GREY} · {RESET}"):
-        if visible_len(title) + 2 + visible_len(label + status) <= columns_count - 1:
-            status = label + status
-            break
+    labels = (f"{PINK}Language: {YELLOW}{language}{GREY} · {RESET}", f"{YELLOW}{language}{GREY} · {RESET}")
+    # The most complete title and status that fit: the language matters more than the commit.
+    choices = [(title, label) for title in (name + by + commit, name + by, name) for label in labels]
+    title, label = next(((t, s) for t, s in choices if visible_len(t) + 2 + visible_len(s + status) <= columns_count - 1),
+                        (name, ""))
+    status = label + status
     gap = max(2, rule_width - visible_len(title) - visible_len(status))
     out.append(title + " " * gap + status)
     if not has_text:
-        guide = ("▶ Start: press C to paste your ciphertext, then 1 = Unknown Cipher Analyzer" if columns_count >= 92
-                 else "▶ Start: C = ciphertext, then 1 = Analyzer")
+        guide = ("► Start: press C to paste your ciphertext, then 1 = Unknown Cipher Analyzer" if columns_count >= 92
+                 else "► Start: C = ciphertext, then 1 = Analyzer")
         out.append(f"  {YELLOW}{guide}{RESET}")
     else:
         if suggestions:
             numbers = " ".join(f"•{item[0]}" for item, _ in suggestions)
             tail = f"Suggested: {numbers}  (N = next)"
         else:
-            tail = "▶ Next: 1 Analyzer"
+            tail = "► Next: 1 Analyzer"
         # summary(room) is the preview (room characters) plus " (N letters)" or " (N symbols)"
         room = columns_count - 1 - len("  Ciphertext: ") - 2 - len(tail) - len(f" ({session.length_label()})")
         if room >= 8:
-            out.append(f"  {GREY}Ciphertext:{RESET} {CYAN}{session.summary(room)}{RESET}  {YELLOW}{tail}{RESET}")
+            out.append(f"  {PINK}Ciphertext:{RESET} {CYAN}{session.summary(room)}{RESET}  {YELLOW}{tail}{RESET}")
         else:
             out.append(f"  {YELLOW}{tail[:columns_count - 3]}{RESET}")
-    out.append(f"{GREY}{'─' * rule_width}{RESET}")
+
+    # ---- htop's column-header bar; the selected tool's column is highlighted in cyan
+    def column_bar(count, highlighted):
+        heads = [f"{HEADER_HI if c == highlighted else HEADER}{BOLD}{pad('   NO  TOOL', cell)}{RESET}"
+                 for c in range(count)]
+        return f"{HEADER}  {RESET}".join(heads)
 
     # ---- body
-    available = rows - len(out) - 4
+    available = rows - len(out) - 5
     if body_rows <= available:
+        out.append(column_bar(len(columns), item_position(columns, selected_item)[0]))
         for row in range(body_rows):
             out.append("  ".join(render(column[row]) if row < len(column) else " " * cell for column in columns))
     else:  # too short: one scrolling column around the selection
+        out.append(column_bar(1, 0))
         column = [entry for col in columns for entry in col]
         position = next(i for i, entry in enumerate(column) if entry[0] == "item" and entry[1] is selected_item)
         window = max(5, available - 2)
@@ -415,14 +450,14 @@ def render_menu(selected_index, number_buffer, scroll):
             out.append(f"   {GREY}↓ {len(column) - scroll - window} more{RESET}")
 
     # ---- footer: family › title · description, then the keys
-    out.append(f"{GREY}{'─' * rule_width}{RESET}")
+    out.append(f"{LINE}{'─' * rule_width}{RESET}")
     limit = columns_count - 2
     description = selected_item[3]
     if id(selected_item) in suggested:
         description = f"Analyzer: {suggested[id(selected_item)]}"
     if not engines_ready and needs_c(selected_item):
         description += " · needs C engines (91)"
-    crumb = f" {GREY}{FAMILY_OF[id(selected_item)]} ›{RESET} {CYAN}{selected_item[1]}{RESET} {GREY}·{RESET} "
+    crumb = f" {PURPLE}{FAMILY_OF[id(selected_item)]} ›{RESET} {CYAN}{BOLD}{selected_item[1]}{RESET} {GREY}·{RESET} "
     room = max(0, limit - visible_len(crumb))
     out.append(crumb + description[:room])
     nav = "↑↓←→ move" if len(columns) > 1 and body_rows <= available else "↑↓ move"
@@ -430,9 +465,10 @@ def render_menu(selected_index, number_buffer, scroll):
     jump = f"Go to: {number_buffer}_" if number_buffer else ""
     if jump and len(hint) + len(jump) + 3 > limit:
         hint = ""
-    out.append(f" {GREY}{hint}{RESET}{'   ' if hint and jump else ''}{YELLOW}{jump}{RESET}")
+    keys = keybar(hint.split(" · ")) if hint else ""
+    out.append(f"{keys}{'   ' if hint and jump else ''}{ORANGE}{BOLD}{jump}{RESET}")
 
-    sys.stdout.write("\033[H" + "\n".join(line + "\033[K" for line in out) + "\033[J")
+    sys.stdout.write(RESET + "\033[H" + "\n".join(line + "\033[K" for line in out) + "\033[J")
     sys.stdout.flush()
     return scroll
 
@@ -520,7 +556,8 @@ def find_item(action):
 
 def select_menu_option_plain():
     """Fallback when stdin is not a terminal (piped input, IDLE)."""
-    print(f"\n{ACCENT}{BOLD}CIPHER CRACKER TOOLKIT{RESET} {GREY}v{VERSION}{RESET}")
+    commit = f" {GREY}· commit {YELLOW}{commit_ref()}{RESET}" if commit_ref() else ""
+    print(f"\n{PINK}{BOLD}CIPHER CRACKER TOOLKIT{RESET} {ORANGE}v{VERSION}{RESET} {GREY}·{RESET} {CYAN}{AUTHOR}{RESET}{commit}")
     for name, items in CATEGORIES:
         section(name)
         for key, title, _, description in items:
@@ -593,12 +630,14 @@ def show_help():
 
 def show_about():
     clear_screen()
-    banner("About", f"Cipher Cracker Toolkit v{VERSION}")
+    commit = f" · commit {commit_ref()}" if commit_ref() else ""
+    banner("About", f"Cipher Cracker Toolkit v{VERSION}{commit}")
     print(f"""
   A command-line toolkit for classical cryptanalysis: decrypt and break
   substitution, transposition and polyalphabetic ciphers, including
   two-layer combinations.
 
+  {BOLD}Author{RESET}       {AUTHOR}
   {BOLD}Project{RESET}      github.com/hippie-cycling
   {BOLD}License{RESET}      MIT
   {BOLD}N-gram data{RESET}  AZdecrypt n-gram files (N-grams/), built from the Leipzig
@@ -745,8 +784,7 @@ def main():
                     continue
             action = item[2]
             if action == 'exit':
-                clear_screen()
-                print(f"{GREEN}Goodbye!{RESET}")
+                goodbye()
                 break
             if action == 'help':
                 show_help()
@@ -763,8 +801,7 @@ def main():
                 if action == 'cipher_analyzer':
                     selected = None      # land on the analyzer's top suggestion
         except KeyboardInterrupt:
-            clear_screen()
-            print(f"{GREEN}Goodbye!{RESET}")
+            goodbye()
             break
         except EOFError:
             break

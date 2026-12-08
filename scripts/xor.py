@@ -5,7 +5,7 @@ from ngram_scoring import current_language, default_ngram_path, load_ngram_score
 from native import periodic_engine
 
 # ANSI color codes for terminal output
-from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner, rule
 
 from ngram_scoring import word_list_path  # noqa: E402
 WORDLIST_PATH = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
@@ -268,7 +268,8 @@ def run():
     else:
         print(f"{RED}Invalid mode selected.{RESET}")
     
-    print(f"\n{RED}======================================{RESET}")
+    print()
+    rule()
 
 if __name__ == "__main__":
     run()

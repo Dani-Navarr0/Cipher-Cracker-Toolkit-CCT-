@@ -24,7 +24,7 @@ from functools import lru_cache
 
 import compute
 from kasiski import analyze_kasiski
-from theme import CYAN, GREEN, GREY, RED, RESET, YELLOW
+from theme import CYAN, GREEN, RED, RESET, YELLOW, section, clip, rule
 from ngram_scoring import score_text
 from periodic_solver import MAX_ALPHABET
 from utils.utils import calculate_ioc
@@ -304,15 +304,15 @@ def dictionary_attack(decrypt, wordlist, ciphertext, alphabet_str, ngram_model, 
     filtered_results = sort_results(all_results)
 
     if filtered_results:
-        print(f"\n{YELLOW}--- TOP 5 MATCHES ---{RESET}")
+        section("Top 5 matches")
         for i, result in enumerate(filtered_results[:5]):
             range_marker = GREEN + " (IoC Match)" + RESET if min_ioc <= result['ioc'] <= max_ioc else ""
             phrase_marker = YELLOW + " (Phrase Match)" + RESET if result['is_phrase_match'] else ""
             highlighted = highlight_phrases(result['plaintext'], result['matched_phrases'])
             print(f"Rank #{i+1}: Key: {YELLOW}{result['key']}{RESET}{phrase_marker}")
             print(f"Scores: IoC: {YELLOW}{result['ioc']:.4f}{RESET}{range_marker} | N-gram: {YELLOW}{result['bigram_score']:.2f}{RESET}")
-            print(f"Text: {highlighted[:100]}...")
-            print(f"{GREY}-{'':-^30}{RESET}")
+            print(f"Text: {clip(highlighted, 100)}...")
+            rule()
     else:
         print(f"{RED}NO SOLUTIONS FOUND in specified IoC range.{RESET}")
 

@@ -5,7 +5,7 @@ import math
 import time
 from ngram_scoring import ENGLISH_FREQUENCIES, current_language, default_ngram_path, load_ngram_scores
 
-from theme import RED, GREEN, YELLOW, BLUE, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, GREY, RESET, banner, section, option
 from utils.utils import calculate_ioc
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -200,7 +200,7 @@ def crib_is_usable(crib, n, alphabet=ALPHABET):
 
 def known_plaintext_attack_hill(full_ciphertext, alphabet):
     """Interactive known-plaintext attack (2x2 or 3x3, crib position known or not)."""
-    print(f"\n{BLUE}--- Hill Cipher Known-Plaintext Attack ---{RESET}")
+    section("Hill Cipher Known-Plaintext Attack")
     size_input = input(f"Matrix size (2 or 3, Enter = 2): ").strip()
     n = 3 if size_input == "3" else 2
     crib = normalize_input(input(f"{GREY}Known plaintext (a crib of at least {n * n + n} letters is safest): {RESET}").upper(),
@@ -295,10 +295,10 @@ def run():
     banner("Hill Cipher", "Matrix cipher: decrypt, ciphertext-only attack (2x2 and 3x3), known plaintext, encrypt")
     alphabet = ALPHABET
     print()
-    print(f"  {YELLOW}[1]{RESET} Ciphertext-only attack, 2x2 or 3x3 {GREY}(row by row, in C){RESET}")
-    print(f"  {YELLOW}[2]{RESET} Known-plaintext attack {GREY}(a crib, position known or not){RESET}")
-    print(f"  {YELLOW}[3]{RESET} Decrypt with a known key")
-    print(f"  {YELLOW}[4]{RESET} Encrypt {GREY}(make a test ciphertext){RESET}")
+    option("1", "Ciphertext-only attack, 2x2 or 3x3", "(row by row, in C)")
+    option("2", "Known-plaintext attack", "(a crib, position known or not)")
+    option("3", "Decrypt with a known key")
+    option("4", "Encrypt", "(make a test ciphertext)")
     mode = input(f"Select (Enter = 1): ").strip() or "1"
 
     if mode == '3':
@@ -344,7 +344,7 @@ def run():
         results += found
         print(f"{GREY}  {size}x{size} done in {time.time() - started:.1f} s{RESET}")
     results.sort(key=lambda r: -r['fitness'])
-    print(f"\n{GREEN}--- Best keys ---{RESET} {GREY}(fitness: higher = more {current_language().capitalize()}){RESET}")
+    section("Best keys", f"(fitness: higher = more {current_language().capitalize()})")
     for i, result in enumerate(results[:8]):
         verdict = f" [{cp.judge(result['fitness'], refs)}]" if refs else ""
         print(f"{i + 1}. {result['size']}x{result['size']} key {YELLOW}{result['key_rep']}{RESET} "

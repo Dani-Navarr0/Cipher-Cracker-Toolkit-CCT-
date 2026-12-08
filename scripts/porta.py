@@ -6,7 +6,7 @@ from annealing import Schedule
 from kasiski import analyze_kasiski
 from periodic_solver import CANNOT_START, solve_periodic
 from ngram_scoring import default_ngram_path, load_ngram_scores, score_text
-from theme import RED, GREEN, YELLOW, CYAN, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, CYAN, GREY, RESET, banner, section, clip, rule, option
 
 from ngram_scoring import word_list_path  # noqa: E402
 dictionary_path = None  # None: the session language's list (ngram_scoring.word_list_path); a path overrides it
@@ -63,10 +63,11 @@ def run_dictionary_attack(ciphertext: str, alphabet_str: str, expected_freqs, co
     attack_support.sort_results(all_results)
 
     if all_results:
-        print(f"\n{YELLOW}--- TOP 5 MATCHES ---{RESET}")
+        section("Top 5 matches")
         for i, result in enumerate(all_results[:5]):
             print(f"Rank #{i+1}: Key: {YELLOW}{result['key']}{RESET} | Score: {YELLOW}{result['bigram_score']:.2f}{RESET} | IoC: {YELLOW}{result['ioc']:.4f}{RESET}")
-            print(f"Text: {attack_support.highlight_phrases(result['plaintext'], result['matched_phrases'])[:100]}...\n{GREY}{'-'*30}{RESET}")
+            print(f"Text: {clip(attack_support.highlight_phrases(result['plaintext'], result['matched_phrases']), 100)}...")
+            rule()
     else:
         print(f"{RED}NO SOLUTIONS FOUND.{RESET}")
     return all_results
@@ -113,10 +114,10 @@ def run():
     
     while True:
         print(f"\n{GREY}Select Action:{RESET}")
-        print(f"  ({YELLOW}1{RESET}) Direct Decryption (Known Key)")
-        print(f"  ({YELLOW}2{RESET}) Dictionary Attack")
-        print(f"  ({YELLOW}3{RESET}) Simulated Annealing")
-        print(f"  ({YELLOW}Q{RESET}) Quit")
+        option("1", "Direct Decryption", "(Known Key)")
+        option("2", "Dictionary Attack")
+        option("3", "Simulated Annealing")
+        option("Q", "Quit")
         mode = input(">> ").strip().upper()
         if mode == 'Q': break
         

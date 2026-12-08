@@ -14,7 +14,7 @@ import math
 
 from caesar import ALPHABET, lay_over_numbers, reads_as_numbers, solve_numbers
 from ngram_scoring import default_ngram_path, load_ngram_scores, score_text
-from theme import RED, GREEN, YELLOW, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, GREY, RESET, banner, section, rule
 from utils.utils import calculate_ioc
 
 
@@ -138,11 +138,12 @@ def run():
     results = brute_force_affine(ciphertext, alphabet_str, expected_freqs)
 
     if results:
-        print(f"\n{YELLOW}--- TOP 10 MATCHES ---{RESET}")
+        section("Top 10 matches")
         for i, res in enumerate(results[:10]):
             print(f"Rank #{i+1}: Key: {YELLOW}A={res['a']}, B={res['b']}{RESET}")
             print(f"Scores: N-gram: {YELLOW}{res['score']:.2f}{RESET} | IoC: {YELLOW}{res['ioc']:.4f}{RESET}")
-            print(f"Text: {res['plaintext'][:80]}...\n{GREY}{'-'*40}{RESET}")
+            print(f"Text: {res['plaintext'][:80]}...")
+            rule()
 
         filename = ask_filename()
         if filename:

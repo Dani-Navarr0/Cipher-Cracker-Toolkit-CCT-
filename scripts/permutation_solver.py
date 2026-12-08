@@ -20,7 +20,7 @@ from transposition_core import KEY_LABELS, make_decryptor, letter_entropy, order
 from utils.utils import calculate_ioc
 
 # ANSI Colors
-from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, RESET, banner
+from theme import RED, GREEN, YELLOW, BLUE, CYAN, GREY, RESET, banner, section
 
 TRANSPOSITION_MODES = {
     # Numbered as in the Two-Layer Solver, tool 61 (layered.TRANSPOSITION_MODES order).
@@ -261,7 +261,7 @@ def run():
         for mode_code, mode_desc in active_modes:
             rows = -(-length // width)
             short = "" if length % width == 0 else ", last row short"
-            print(f"\n{CYAN}=== WIDTH {width} ({rows} rows{short}) | {mode_desc} ==={RESET}")
+            section(f"Width {width} ({rows} rows{short}) · {mode_desc}")
             if width <= bf_limit:
                 passes = [run_brute_force_for_width(ciphertext, width, mode_code, ngram_model, ent_weight)]
             else:
@@ -281,7 +281,7 @@ def run():
     # keys above 36 columns use labels that parse_column_key cannot read back, so only the order is offered
     key_note = (f"as a key: {order_to_keyword(best['perm'])}; tool 45's Direct decrypt accepts either"
                 if len(best['perm']) <= len(KEY_LABELS) else "tool 45's Direct decrypt accepts this order")
-    print(f"\n{YELLOW}================ FINAL BEST RESULT ================{RESET}")
+    section("Final best result")
     print(f"Matrix Size:   {best['width']} columns x {-(-length // best['width'])} rows")
     print(f"Layout Mode:   {CYAN}{best['mode_desc']}{RESET}")
     print(f"Read order:    {list(best['perm'])}  {GREY}({key_note}){RESET}")
@@ -295,7 +295,7 @@ def run():
         print(f"\nPlaintext (Spaced):\n{CYAN}{best['spaced_text']}{RESET}")
 
     if len(all_results) > 1:
-        print(f"\n{YELLOW}--- TOP RANKED SOLUTIONS ACROSS ALL WIDTHS/MODES/PASSES ---{RESET}")
+        section("Top ranked solutions across all widths, modes and passes")
         for rank, res in enumerate(all_results[:5], start=1):
             print(f"Rank #{rank}: Width: {res['width']} | Mode: {res['mode_desc']} | Score: {GREEN}{res['score']:.2f}{RESET}")
             print(f"  Read order: {list(res['perm'])} | Text: {res['text'][:45]}...")
