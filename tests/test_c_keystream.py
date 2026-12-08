@@ -464,6 +464,93 @@ class GromarkTests(unittest.TestCase):
         apart = [g.restart_primers(cipher, [c], 10, 5, fit, restarts=4, seed=9)[0] for c in candidates]
         self.assertEqual(together, apart)
 
+    # The CryptoCrack user guide's Gromark example (keyword GRONSFELD, primer
+    # 32941): 78 letters, where every climb stalls and the annealing stage is needed.
+    CC_CIPHER = "OHRERPHTMNUQDPUYQTGQHABASQXPTHPYSIXJUFVKNGNDRRIOMAEJGZKHCBNDBIWLDGVWDDVLXCSCZS"
+    CC_PLAIN = "ONLYTWOTHINGSAREINFINITETHEUNIVERSEANDHUMANSTUPIDITYANDIMNOTSUREABOUTTHEFORMER"
+    CC_ALPHABET = "DPEKYFJXGAQLMZNHVOCURBTSIW"
+
+    def test_anneal_solves_the_cryptocrack_example_at_its_primer(self):
+        import gromark_solver as g
+        from ngram_scoring import text_to_codes
+        fit = fitness()
+        cipher, plain = text_to_codes(self.CC_CIPHER), text_to_codes(self.CC_PLAIN)
+        digits = g.keystream([3, 2, 9, 4, 1], len(cipher))
+        _, _, climbed = g.refine(cipher, digits, g.initial_s(cipher, digits, 10), fit)
+        self.assertNotEqual(climbed, plain)                       # the climb alone stalls here
+        (score, number, sign, s), = g.anneal_primers(cipher, [(32941, 1, g.initial_s(cipher, digits, 10))],
+                                                    10, 5, fit, restarts=8, seed=3)
+        self.assertEqual((number, sign, g.alphabet_from_s(s)), (32941, 1, self.CC_ALPHABET))
+        self.assertAlmostEqual(score, fit(plain), places=9)
+
+    def test_solve_known_primer_cracks_the_cryptocrack_example(self):
+        import gromark_solver as g
+        from ngram_scoring import text_to_codes
+        best = g.solve_known_primer(text_to_codes(self.CC_CIPHER), "32941")[0]
+        self.assertEqual(best[1:], ("32941", 1, self.CC_ALPHABET, text_to_codes(self.CC_PLAIN)))
+
+    def test_solve_cracks_the_cryptocrack_example(self):
+        """Ciphertext only (no primer, keyword or crib): the annealing stage runs
+        because no climb reads as English, and finds the exact key."""
+        import gromark_solver as g
+        from ngram_scoring import text_to_codes
+        stages = []
+        best = g.solve(text_to_codes(self.CC_CIPHER), workers=2, progress=stages.append)[0]
+        self.assertTrue(any(stage.startswith("annealing round") for stage in stages))
+        self.assertEqual(best[1:], ("32941", 1, self.CC_ALPHABET, text_to_codes(self.CC_PLAIN)))
+
+    def test_anneal_results_do_not_depend_on_batching(self):
+        import gromark_solver as g
+        fit = fitness()
+        cipher, _ = self.planted(n=90)
+        candidates = []
+        for number, sign in ((23452, 1), (11111, -1), (31415, 1)):
+            digits = g.keystream(g.primer_digits(number, 5, 10), 90)
+            candidates.append((number, sign, g.initial_s(cipher, digits, 10, sign)))
+        together = g.anneal_primers(cipher, candidates, 10, 5, fit, restarts=1, iterations=3000, seed=9)
+        apart = [g.anneal_primers(cipher, [c], 10, 5, fit, restarts=1, iterations=3000, seed=9)[0]
+                 for c in candidates]
+        self.assertEqual(together, apart)
+
+    def test_anneal_input_guards(self):
+        import ctypes
+        import gromark_solver as g
+        fit = fitness()
+        cipher, _ = self.planted(n=90)
+        with self.assertRaises(ValueError):
+            g.anneal_primers(cipher, [(23452, 1, list(range(26)))], 10, 5, fit, t_start=0)
+        with self.assertRaises(ValueError):
+            g.anneal_primers(cipher, [(23452, 1, [0] * 26)], 10, 5, fit)
+        # the C entry point itself: bad codes, a 1-digit primer or a temperature of 0 change nothing
+        anneal = native.function("cct_gromark_anneal", None,
+                                 [g._P8, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, g._P64, g._P32,
+                                  ctypes.c_int32, ctypes.c_int32, ctypes.c_int64, ctypes.c_double, ctypes.c_double,
+                                  ctypes.c_uint64, g._P8, ctypes.c_int32, ctypes.c_double, ctypes.c_double,
+                                  ctypes.c_int32, g._P8, g._PF])
+        scores, keep, size, weight, fixed = g._fitness_args(fit)
+        bad = bytes(cipher[:-1]) + bytes([200])
+        for codes, plen, t_start in ((bad, 5, 5.0), (cipher, 1, 5.0), (cipher, 5, 0.0)):
+            primers, signs = (ctypes.c_int64 * 1)(12345), (ctypes.c_int32 * 1)(1)
+            s_io, fit_io = (ctypes.c_uint8 * 26)(*range(26)), (ctypes.c_double * 1)(0.0)
+            anneal(g._u8(codes), len(codes), 10, plen, primers, signs, 1, 0, 100, t_start, 0.5, 1, scores, size,
+                   weight, fixed, 30, s_io, fit_io)
+            self.assertTrue(math.isnan(fit_io[0]))
+            self.assertEqual((primers[0], signs[0], list(s_io)), (12345, 1, list(range(26))))
+
+    def test_recover_keyword(self):
+        import gromark_solver as g
+        from Gromark_transposition import create_keyed_alphabet
+        self.assertEqual(g.recover_keyword(self.CC_ALPHABET), ("GRONSFELD", self.CC_ALPHABET))
+        for word in ("LANTERN", "BLACKSMITH", "QUIXOTE", "PUMPKINS", "AB", "ZEBRA"):
+            alphabet = create_keyed_alphabet(word)
+            self.assertEqual(g.recover_keyword(alphabet), ("".join(dict.fromkeys(word)), alphabet))
+        # letters absent from the ciphertext sit anywhere in a solved alphabet: their places are repaired
+        swapped = self.CC_ALPHABET.translate(str.maketrans("KW", "WK"))
+        present = set(g.ALPHABET) - {"K", "W"}
+        self.assertEqual(g.recover_keyword(swapped, present), ("GRONSFELD", self.CC_ALPHABET))
+        self.assertIsNone(g.recover_keyword(swapped))           # all letters present: no repair
+        self.assertIsNone(g.recover_keyword("".join(random.Random(2).sample(g.ALPHABET, 26))))
+
     def test_solve_recovers_a_stalled_primer(self):
         """Full run on the stalled case: the restart stage finds the true key, and
         every returned plaintext is distinct."""

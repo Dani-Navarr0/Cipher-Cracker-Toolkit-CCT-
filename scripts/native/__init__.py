@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Every engine is its own .c file in this folder (they share cct_common.h).
 SOURCES = sorted(os.path.join(HERE, name) for name in os.listdir(HERE) if name.endswith(".c"))
 BUILD = os.path.join(HERE, "build")
-VERSION = 3
+VERSION = 4
 LIBRARY = os.path.join(BUILD, {"win32": "cct_native.dll", "darwin": "libcct_native.dylib"}.get(sys.platform,
                                                                                              "libcct_native.so"))
 # A different library file (for example a private test build); used as is.

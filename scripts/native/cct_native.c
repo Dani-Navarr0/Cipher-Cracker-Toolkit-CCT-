@@ -26,7 +26,7 @@
 #define MAXCRIB 128
 #define MAXP 128
 
-EXPORT int32_t cct_native_version(void) { return 3; }
+EXPORT int32_t cct_native_version(void) { return 4; }
 
 typedef struct {
     int32_t n;                    /* text length (letters) */
