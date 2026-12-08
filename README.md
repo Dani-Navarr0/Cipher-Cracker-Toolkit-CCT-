@@ -2,7 +2,7 @@
 
 An open source, comprehensive, powerful command-line toolkit for classical cryptanalysis, cipher breaking, and automated brute-forcing. Designed for cryptography enthusiasts.
 
-<img width="1534" height="675" alt="image" src="https://github.com/user-attachments/assets/1f5ed6a2-2b08-471b-a8dd-0981b83fe34b" />
+<img width="1282" height="663" alt="image" src="https://github.com/user-attachments/assets/ce49b908-9681-4b94-b77b-8d67cffd3943" />
 
 ## Features
 
