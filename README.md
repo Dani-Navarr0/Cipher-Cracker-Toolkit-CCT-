@@ -16,7 +16,7 @@ Menu numbers are in parentheses.
 * **Vigenère** (22), **Beaufort** (23), **Porta** (24): known key, dictionary attack or annealing. **Gronsfeld** (25): known key, exhaustive search (keys up to 8 digits) or annealing. 22, 23 and 25 take any alphabet of 1-256 symbols; Porta uses A-Z.
 * **Quagmire I-III** (26): a periodic key on keyword-mixed alphabets, with every dictionary word of 3-14 letters (or your own keywords) tried as the alphabet keyword.
 * **Autokey** (31: plaintext or ciphertext autokey, Vigenère or Beaufort tableau; recovers the primer with or without a word list), **Running Key** (32), **Crib Dragging** (33).
-* **Gromark Solver** (34): ciphertext only; screens every primer, then climbs the mixed cipher alphabet.
+* **Gromark Solver** (34): ciphertext only; screens every primer, climbs the mixed cipher alphabet, and anneals it for short texts; with the primer known it searches only the alphabet. It names the keyword of an ACA keyword-columnar alphabet (GRONSFELD for CryptoCrack's 78-letter example, solved in about a minute, or seconds with the primer).
 * **Playfair** (51: annealing or dictionary), **Four-Square** (52: annealing), **Bifid / Trifid Solver** (53: periods 3-12 and the whole text by default, or any range you enter).
 * **Hill** (54): 2x2 and 3x3, ciphertext only, or with known plaintext at an unknown position.
 * **Known key:** Gromark (71, decrypt only), Bifid (72, whole text as one block), Polybius (73); **Modular Add / Subtract** (74) and **XOR** (75) also try every word of a word list as the key.
@@ -44,7 +44,7 @@ Scoring uses the AZdecrypt n-gram models in `N-grams`: English 5-grams by defaul
 * **Languages:** only English has n-gram sizes 2-6; the other languages have 5-grams and a word list of the 78,000-223,000 commonest words of one Leipzig news corpus of a million sentences (`Dictionaries/`), so rare words and names can be missing from their dictionary attacks. Some first-guess statistics stay English (Hill's row stage, the Gromark primer screen, frequency seeding). Short texts in telegram style or mixing languages can score a wrong key above the right one.
 * **Two-Layer Solver:** texts under about 200 letters and wide transpositions are much harder (planted 400-600-letter tests with the former Python engine, 1,500,000 steps per run: width 12 solved in 2 of 5 runs, width 16 in 1 of 5); it warns below 150 letters.
 * **Trifid** is solvable but not reliably: 12 of 96 runs solved planted 300-letter texts (period 7), so the menu runs 16 per period by default. Its 27th symbol is `+`.
-* **Gromark:** only 3 of 8 planted 100-letter texts were solved, and tool 71's 78-letter test text is not.
+* **Gromark:** short texts depend on the primer screen: the annealing stage takes the best 4,000 primers per direction, which held the true primer in 29 of 40 planted 80-letter texts and 33 of 40 at 100 letters (5 of 6 planted 80-letter texts were solved, 11-62 s with 2 workers). Entering the primer avoids the screen.
 * **Fixed 5x5 squares:** Four-Square, Bifid, Polybius and Playfair annealing merge J into I; squares that omit Q are not supported (Playfair's dictionary and decrypt modes take a custom 5x5 or 6x6 alphabet). Bifid (72) has no period.
 * **Crib Columnar Search:** with the default ranges, a crib of 6 known letters or fewer cannot reach the agreement threshold.
 * **The analyzer** ranks where to start; it does not prove a cipher type.

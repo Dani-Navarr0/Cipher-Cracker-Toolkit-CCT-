@@ -103,7 +103,8 @@ def run():
         option("1", "Run Known-Answer Test Case")
         option("2", "Direct Decryption", "(known keyword and primer)")
         option("3", "Ciphertext-only attack", "(opens tool 34, Gromark Solver: no keyword, word list or crib "
-               "needed; A-Z only; needs a long text: it does not solve the 78-letter test case of option 1)")
+               "needed; A-Z only; it solves the 78-letter test case of option 1 in about a minute, or seconds "
+               "with the primer)")
         option("4", "Exit")
         choice = input(">> ").strip()
         if choice == '1':

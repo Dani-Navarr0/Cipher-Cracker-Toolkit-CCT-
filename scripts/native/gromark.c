@@ -224,87 +224,171 @@ static inline int32_t gm_window(const uint8_t *plain, int w, const uint8_t *scor
     return scores[index];
 }
 
-/* gromark_solver.refine: hill-climb the cipher alphabet by swapping the
- * positions of two letters (a present in the ciphertext, b any other); keep a
- * swap when the fitness rises by more than 1e-9; at most `rounds` rounds.
- * Fitness = annealing.Fitness (fixed_factor < 0: entropy recomputed), kept
- * exactly by updating the n-gram total (per-window scores cached) and the
- * letter counts for the changed positions only. s: 26 positions (a permutation
- * of 0..25), updated in place; plain: n codes. Returns the fitness. */
-static double gromark_refine(const uint8_t *cipher, int32_t n, const int32_t *digits, int32_t sign, uint8_t *s,
-                             const uint8_t *scores, int32_t size, double weight, double fixed_factor, int32_t rounds,
-                             uint8_t *plain, GmWork *wk) {
+/* One alphabet search at a fixed keystream: the text, its decryption under s
+ * and the running fitness. Fitness = annealing.Fitness (fixed_factor < 0:
+ * entropy recomputed), kept exactly by updating the n-gram total (per-window
+ * scores cached) and the letter counts for the changed positions only. */
+typedef struct {
+    const uint8_t *cipher, *scores;
+    const int32_t *digits;
+    int32_t n, sign, size, count, tick, nw;
+    double weight, fixed_factor, score;
+    int64_t total, trial_total;
+    uint8_t *s, *plain;
+    GmWork *wk;
+    int counts[26];
+} GmSearch;
+
+/* Decrypt under s and score it. Returns 0 when the text is shorter than one n-gram. */
+static int gm_search_start(GmSearch *g, const uint8_t *cipher, int32_t n, const int32_t *digits, int32_t sign,
+                           uint8_t *s, const uint8_t *scores, int32_t size, double weight, double fixed_factor,
+                           uint8_t *plain, GmWork *wk) {
+    g->cipher = cipher; g->n = n; g->digits = digits; g->sign = sign; g->s = s; g->scores = scores;
+    g->size = size; g->weight = weight; g->fixed_factor = fixed_factor; g->plain = plain; g->wk = wk;
     for (int i = 0; i < n; i++) plain[i] = gm_plain(s[cipher[i]], sign, digits[i]);
-    int count = n - size + 1;
-    if (count <= 0) return -9999.0;
-    int32_t *positions = wk->positions, *start = wk->start, *stamp = wk->stamp, *windows = wk->windows;
-    int32_t *wscore = wk->wscore, *wnew = wk->wnew, *saved = wk->saved;
-    double *term = wk->term;
+    g->count = n - size + 1;
+    if (g->count <= 0) return 0;
+    int32_t *positions = wk->positions, *start = wk->start;
     int32_t fill[26];
-    int counts[26] = {0};
-    for (int k = 1; k <= n; k++) { double p = (double)k / n; term[k] = p * log2(p); }
+    for (int c = 0; c < 26; c++) g->counts[c] = 0;
+    for (int k = 1; k <= n; k++) { double p = (double)k / n; wk->term[k] = p * log2(p); }
     for (int c = 0; c <= 26; c++) start[c] = 0;
     for (int i = 0; i < n; i++) start[cipher[i] + 1]++;
     for (int c = 0; c < 26; c++) start[c + 1] += start[c];
     for (int c = 0; c < 26; c++) fill[c] = start[c];
     for (int i = 0; i < n; i++) positions[fill[cipher[i]]++] = i;
-    for (int i = 0; i < n; i++) counts[plain[i]]++;
-    int64_t total = 0;
-    for (int w = 0; w < count; w++) { stamp[w] = 0; wscore[w] = gm_window(plain, w, scores, size); total += wscore[w]; }
-    double factor = fixed_factor >= 0 ? fixed_factor : gm_entropy_factor(counts, term, weight);
-    double score = (double)total / count * factor;
-    int32_t tick = 0;
+    for (int i = 0; i < n; i++) g->counts[plain[i]]++;
+    g->total = 0;
+    for (int w = 0; w < g->count; w++) {
+        wk->stamp[w] = 0;
+        wk->wscore[w] = gm_window(plain, w, scores, size);
+        g->total += wk->wscore[w];
+    }
+    double factor = fixed_factor >= 0 ? fixed_factor : gm_entropy_factor(g->counts, wk->term, weight);
+    g->score = (double)g->total / g->count * factor;
+    g->tick = 0;
+    return 1;
+}
+
+static inline int gm_present(const GmSearch *g, int letter) {
+    return g->wk->start[letter] != g->wk->start[letter + 1];
+}
+
+/* Swap the positions of letters a and b, decrypt the changed letters and
+ * return the fitness after the swap; follow with gm_keep or gm_undo. */
+static double gm_try(GmSearch *g, int a, int b) {
+    GmWork *wk = g->wk;
+    int32_t *positions = wk->positions, *start = wk->start, *stamp = wk->stamp, *windows = wk->windows;
+    uint8_t sa = g->s[a];
+    g->s[a] = g->s[b]; g->s[b] = sa;
+    int nw = 0, nc = 0;
+    g->tick++;
+    for (int pass = 0; pass < 2; pass++) {
+        int letter = pass ? b : a;
+        for (int q = start[letter]; q < start[letter + 1]; q++) {
+            int i = positions[q];
+            int lo = i - g->size + 1 < 0 ? 0 : i - g->size + 1, hi = i < g->count - 1 ? i : g->count - 1;
+            for (int w = lo; w <= hi; w++) if (stamp[w] != g->tick) { stamp[w] = g->tick; windows[nw++] = w; }
+            wk->saved[nc++] = g->plain[i];
+            g->counts[g->plain[i]]--;
+            g->plain[i] = gm_plain(g->s[letter], g->sign, g->digits[i]);
+            g->counts[g->plain[i]]++;
+        }
+    }
+    int64_t delta = 0;
+    for (int k = 0; k < nw; k++) {
+        wk->wnew[k] = gm_window(g->plain, windows[k], g->scores, g->size);
+        delta += wk->wnew[k] - wk->wscore[windows[k]];
+    }
+    g->nw = nw;
+    g->trial_total = g->total + delta;
+    double factor = g->fixed_factor >= 0 ? g->fixed_factor : gm_entropy_factor(g->counts, wk->term, g->weight);
+    return (double)g->trial_total / g->count * factor;
+}
+
+static void gm_keep(GmSearch *g, double trial) {
+    g->score = trial;
+    g->total = g->trial_total;
+    for (int k = 0; k < g->nw; k++) g->wk->wscore[g->wk->windows[k]] = g->wk->wnew[k];
+}
+
+static void gm_undo(GmSearch *g, int a, int b) {
+    GmWork *wk = g->wk;
+    uint8_t sa = g->s[a];
+    g->s[a] = g->s[b]; g->s[b] = sa;
+    int nc = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        int letter = pass ? b : a;
+        for (int q = wk->start[letter]; q < wk->start[letter + 1]; q++) {
+            int i = wk->positions[q];
+            g->counts[g->plain[i]]--;
+            g->plain[i] = (uint8_t)wk->saved[nc++];
+            g->counts[g->plain[i]]++;
+        }
+    }
+}
+
+/* gromark_solver.refine: hill-climb the cipher alphabet by swapping the
+ * positions of two letters (a present in the ciphertext, b any other); keep a
+ * swap when the fitness rises by more than 1e-9; at most `rounds` rounds.
+ * s: 26 positions (a permutation of 0..25), updated in place; plain: n codes.
+ * Returns the fitness. */
+static double gromark_refine(const uint8_t *cipher, int32_t n, const int32_t *digits, int32_t sign, uint8_t *s,
+                             const uint8_t *scores, int32_t size, double weight, double fixed_factor, int32_t rounds,
+                             uint8_t *plain, GmWork *wk) {
+    GmSearch g;
+    if (!gm_search_start(&g, cipher, n, digits, sign, s, scores, size, weight, fixed_factor, plain, wk))
+        return -9999.0;
     for (int round = 0; round < rounds; round++) {
         int improved = 0;
         for (int a = 0; a < 26; a++) {
-            if (start[a] == start[a + 1]) continue;          /* a not present */
+            if (!gm_present(&g, a)) continue;
             for (int b = 0; b < 26; b++) {
                 if (b == a) continue;
-                uint8_t sa = s[a], sb = s[b];
-                s[a] = sb; s[b] = sa;
-                int nw = 0, nc = 0;
-                tick++;
-                for (int pass = 0; pass < 2; pass++) {
-                    int letter = pass ? b : a;
-                    for (int q = start[letter]; q < start[letter + 1]; q++) {
-                        int i = positions[q];
-                        int lo = i - size + 1 < 0 ? 0 : i - size + 1, hi = i < count - 1 ? i : count - 1;
-                        for (int w = lo; w <= hi; w++) if (stamp[w] != tick) { stamp[w] = tick; windows[nw++] = w; }
-                        saved[nc++] = plain[i];
-                        counts[plain[i]]--;
-                        plain[i] = gm_plain(s[letter], sign, digits[i]);
-                        counts[plain[i]]++;
-                    }
-                }
-                int64_t delta = 0;
-                for (int k = 0; k < nw; k++) {
-                    wnew[k] = gm_window(plain, windows[k], scores, size);
-                    delta += wnew[k] - wscore[windows[k]];
-                }
-                int64_t trial_total = total + delta;
-                double trial_factor = fixed_factor >= 0 ? fixed_factor : gm_entropy_factor(counts, term, weight);
-                double trial = (double)trial_total / count * trial_factor;
-                if (trial > score + 1e-9) {
-                    score = trial; total = trial_total; improved = 1;
-                    for (int k = 0; k < nw; k++) wscore[windows[k]] = wnew[k];
-                } else {
-                    s[a] = sa; s[b] = sb;
-                    nc = 0;
-                    for (int pass = 0; pass < 2; pass++) {
-                        int letter = pass ? b : a;
-                        for (int q = start[letter]; q < start[letter + 1]; q++) {
-                            int i = positions[q];
-                            counts[plain[i]]--;
-                            plain[i] = (uint8_t)saved[nc++];
-                            counts[plain[i]]++;
-                        }
-                    }
-                }
+                double trial = gm_try(&g, a, b);
+                if (trial > g.score + 1e-9) { gm_keep(&g, trial); improved = 1; }
+                else gm_undo(&g, a, b);
             }
         }
         if (!improved) break;
     }
-    return score;
+    return g.score;
+}
+
+/* Simulated annealing of the cipher alphabet at one keystream: `iterations`
+ * random swaps (a letter present in the ciphertext with any other letter),
+ * accepted when the fitness does not fall or with probability exp(diff / T),
+ * T cooling geometrically from t_start to t_end; then a refine climb from the
+ * best alphabet seen. Hill-climbing alone stalls on short texts: at the true
+ * primer of the 78-letter CryptoCrack example 1 random restart in 200 reached
+ * the key. s: the starting alphabet, replaced by the result. Returns the fitness. */
+static double gromark_anneal(const uint8_t *cipher, int32_t n, const int32_t *digits, int32_t sign, uint8_t *s,
+                             const uint8_t *scores, int32_t size, double weight, double fixed_factor,
+                             int64_t iterations, double t_start, double t_end, int32_t rounds, Rng *r,
+                             uint8_t *plain, GmWork *wk) {
+    GmSearch g;
+    if (!gm_search_start(&g, cipher, n, digits, sign, s, scores, size, weight, fixed_factor, plain, wk))
+        return -9999.0;
+    int present[26], np = 0;
+    for (int c = 0; c < 26; c++) if (gm_present(&g, c)) present[np++] = c;
+    uint8_t best[26];
+    memcpy(best, s, 26);
+    double best_score = g.score, temperature = t_start, ratio = cct_cooling_ratio(t_start, t_end, iterations);
+    if (np > 0) {
+        for (int64_t it = 0; it < iterations; it++, temperature *= ratio) {
+            int a = present[rng_below(r, np)], b = rng_below(r, 25);
+            if (b >= a) b++;
+            double trial = gm_try(&g, a, b);
+            if (cct_accept(r, trial - g.score, temperature)) {
+                gm_keep(&g, trial);
+                if (g.score > best_score) { best_score = g.score; memcpy(best, s, 26); }
+            } else {
+                gm_undo(&g, a, b);
+            }
+        }
+    }
+    memcpy(s, best, 26);
+    return gromark_refine(cipher, n, digits, sign, s, scores, size, weight, fixed_factor, rounds, plain, wk);
 }
 
 /* gromark_solver.initial_s for one keystream (digits: n values 0..base-1,
@@ -418,6 +502,64 @@ EXPORT void cct_gromark_restarts(const uint8_t *cipher, int32_t n, int32_t base,
             }
             double fit = gromark_refine(cipher, n, digits, sign, trial, scores, size, weight, fixed_factor, rounds,
                                         plain, &wk);
+            if (fit > best_fit) { best_fit = fit; memcpy(best, trial, 26); }
+        }
+        int64_t other = gromark_complement(primer, base, plen);
+        gromark_digits(other, n, base, plen, digits);
+        for (int c = 0; c < 26; c++) trial[c] = (uint8_t)((((best[c] - sign * base) % 26) + 26) % 26);
+        double other_fit = gromark_refine(cipher, n, digits, -sign, trial, scores, size, weight, fixed_factor, rounds,
+                                          plain, &wk);
+        if (other_fit > best_fit) {
+            primer_io[q] = other; sign_io[q] = -sign; memcpy(s, trial, 26); fitness_io[q] = other_fit;
+        } else {
+            memcpy(s, best, 26); fitness_io[q] = best_fit;
+        }
+    }
+    if (!ok) for (int32_t q = 0; q < m; q++) fitness_io[q] = -9999.0;
+    if (ok) free(wk.block);
+    free(plain);
+    free(digits);
+}
+
+/* Annealing stage of gromark_solver.solve, for short texts where the climbs
+ * stall. Same candidates and outputs as cct_gromark_restarts, but each of the
+ * `restarts` + 1 searches (from the given alphabet, then from random ones) is
+ * gromark_anneal with `iterations` swaps cooling from t_start to t_end; then
+ * the complementary key is climbed from the best, as there. The generator is
+ * seeded from seed, primer and sign, so a candidate's result does not depend
+ * on how the candidates are split into calls. */
+EXPORT void cct_gromark_anneal(const uint8_t *cipher, int32_t n, int32_t base, int32_t plen, int64_t *primer_io,
+                               int32_t *sign_io, int32_t m, int32_t restarts, int64_t iterations, double t_start,
+                               double t_end, uint64_t seed, const uint8_t *scores, int32_t size, double weight,
+                               double fixed_factor, int32_t rounds, uint8_t *s_io, double *fitness_io) {
+    if (!gm_params_ok(base, plen) || !gm_codes_ok(cipher, n) || !(t_start > 0) || !(t_end > 0)) {
+        for (int32_t q = 0; q < m; q++) fitness_io[q] = NAN;
+        return;
+    }
+    int32_t *digits = (int32_t *)malloc(sizeof(int32_t) * (size_t)(n > plen ? n : plen));
+    uint8_t *plain = (uint8_t *)malloc((size_t)(n > 0 ? n : 1));
+    GmWork wk;
+    int ok = digits && plain && gromark_work(&wk, n, size);
+    for (int32_t q = 0; q < m && ok; q++) {
+        int64_t primer = primer_io[q];
+        int32_t sign = sign_io[q] < 0 ? -1 : 1;
+        uint8_t *s = s_io + (size_t)q * 26, best[26], trial[26];
+        Rng r;
+        rng_seed(&r, seed ^ ((uint64_t)primer * 0x9E3779B97F4A7C15ULL) ^ (sign > 0 ? 0x5bd1e995ULL : 0));
+        gromark_digits(primer, n, base, plen, digits);
+        double best_fit = -INFINITY;
+        for (int32_t k = 0; k <= restarts; k++) {
+            if (k == 0) {
+                memcpy(trial, s, 26);
+            } else {
+                for (int c = 0; c < 26; c++) trial[c] = (uint8_t)c;
+                for (int c = 25; c > 0; c--) {                   /* Fisher-Yates */
+                    int j = rng_below(&r, c + 1);
+                    uint8_t t = trial[c]; trial[c] = trial[j]; trial[j] = t;
+                }
+            }
+            double fit = gromark_anneal(cipher, n, digits, sign, trial, scores, size, weight, fixed_factor,
+                                        iterations, t_start, t_end, rounds, &r, plain, &wk);
             if (fit > best_fit) { best_fit = fit; memcpy(best, trial, 26); }
         }
         int64_t other = gromark_complement(primer, base, plen);
