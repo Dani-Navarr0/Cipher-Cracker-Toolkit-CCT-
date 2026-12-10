@@ -19,7 +19,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'script
 
 import theme  # noqa: E402  (needs the scripts path above)
 from theme import (  # noqa: E402
-    BOLD, CYAN, GREEN, GREY, HEADER, HEADER_HI, LINE, ORANGE, PINK, PURPLE, RED, RESET, SELECTED, YELLOW,
+    BOLD, CYAN, GREEN, GREY, HEADER, HEADER_HI, LINE, ORANGE, PINK, PURPLE, RED, RESET, SELECTED, WHITE, YELLOW,
     banner, gradient, keybar, option, section, strip_ansi,
 )
 import session  # noqa: E402
@@ -373,8 +373,8 @@ def render_menu(selected_index, number_buffer, scroll):
             name = GRID_CATEGORIES[payload][0]
             tag, _, rest = name.partition(" ")
             if tag[:-1].isdigit() and tag.endswith("x"):
-                return pad(f" {ORANGE}{BOLD}{tag}{RESET} {PINK}{BOLD}{rest.upper()}{RESET}", cell)
-            return pad(f" {PINK}{BOLD}{name.upper()}{RESET}", cell)
+                return pad(f" {PINK}{BOLD}{tag}{RESET} {YELLOW}{BOLD}{rest}{RESET}", cell)
+            return pad(f" {YELLOW}{BOLD}{name}{RESET}", cell)
         if kind == "item":
             label = f"{str(payload[0]):>2}"
             title = payload[1]
@@ -382,7 +382,7 @@ def render_menu(selected_index, number_buffer, scroll):
                 title = "Change ciphertext"
             title = title[:cell - 8]
             if payload is selected_item:
-                return pad(f"{SELECTED}{BOLD} ► {label}  {title} ", cell) + RESET
+                return pad(f"{SELECTED} {YELLOW}▸{WHITE} {BOLD}{label}  {title} ", cell) + RESET
             dot = f"{ORANGE}•{RESET}" if id(payload) in suggested else " "
             text = GREY if not engines_ready and needs_c(payload) else ""
             return pad(f"  {dot}{CYAN}{label}{RESET}  {text}{title}{RESET}", cell)
@@ -424,11 +424,11 @@ def render_menu(selected_index, number_buffer, scroll):
         else:
             out.append(f"  {YELLOW}{tail[:columns_count - 3]}{RESET}")
 
-    # ---- htop's column-header bar; the selected tool's column is highlighted in cyan
+    # ---- column headings as a quiet "── No  Tool ──" line; the selected column's in blue
     def column_bar(count, highlighted):
-        heads = [f"{HEADER_HI if c == highlighted else HEADER}{BOLD}{pad('   NO  TOOL', cell)}{RESET}"
-                 for c in range(count)]
-        return f"{HEADER}  {RESET}".join(heads)
+        heads = [f"{LINE}──{RESET}{HEADER_HI if c == highlighted else HEADER} No  Tool {RESET}"
+                 f"{LINE}{'─' * max(0, cell - 12)}{RESET}" for c in range(count)]
+        return "  ".join(heads)
 
     # ---- body
     available = rows - len(out) - 5
