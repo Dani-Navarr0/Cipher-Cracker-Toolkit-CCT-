@@ -1,13 +1,14 @@
 """Single colour palette and layout helpers for the whole TUI.
 
 Every module imports its colours from here, so the toolkit looks the same
-everywhere and the palette can be changed in one place. The look follows htop
-on a dark navy screen: mostly blue, cyan and pink/purple text, yellow and
-orange accents, a grey heading bar with black text (its sorted column in cyan),
-a pink bar for the selected row and white keys on pink labels at the bottom.
+everywhere and the palette can be changed in one place. The look is a calm
+dashboard on a charcoal screen (bluloco-dark style): soft grey text, blue for
+labels and numbers, a muted rose and amber for titles, thin grey lines instead
+of filled bars, a faint highlight for the selected row and quiet "key label"
+hints at the bottom.
 
 Colours are 24-bit (true colour). RESET goes back to the toolkit's base style
-(light text on navy), not to the terminal's own colours, so the navy
+(soft text on charcoal), not to the terminal's own colours, so the
 background survives every colour change; restore_terminal() hands the
 terminal back at exit. Set NO_COLOR to turn colour off entirely
 (https://no-color.org), or CCT_NO_BACKGROUND to keep the terminal's own
@@ -78,25 +79,25 @@ def _on(fg: tuple, bg: tuple) -> str:
     return _code(f"38;2;{fg[0]};{fg[1]};{fg[2]};48;2;{bg[0]};{bg[1]};{bg[2]}")
 
 
-# Colours sampled from the htop screenshot the theme copies.
-NAVY_RGB = (12, 12, 40)        # screen background
-TEXT_RGB = (214, 219, 240)     # ordinary text
+# Low-contrast dark palette (bluloco-dark style).
+NAVY_RGB = (30, 33, 40)        # screen background (charcoal; name kept for compatibility)
+TEXT_RGB = (182, 188, 200)     # ordinary text
 BLACK_RGB = (0, 0, 0)
-WHITE_RGB = (255, 255, 255)
-BAR_RGB = (190, 192, 206)      # grey column-header bar
-CYAN_RGB = (64, 208, 230)      # "CPU", "Mem", PIDs
-BLUE_RGB = (78, 160, 255)      # command names
-PINK_RGB = (222, 112, 222)     # "root", "Tasks:"
-PURPLE_RGB = (166, 128, 255)
-HIGHLIGHT_RGB = (232, 136, 240)  # selected row, key labels
-YELLOW_RGB = (255, 214, 92)    # values ("26", "4 days")
-ORANGE_RGB = (255, 158, 72)
-RED_RGB = (255, 92, 130)       # negative nice value
-GREEN_RGB = (110, 228, 170)    # memory meter (mint, to sit with the blues)
-GREY_RGB = (140, 148, 196)     # blue-grey for hints
-LINE_RGB = (58, 66, 128)       # dim blue for separator lines
+WHITE_RGB = (220, 224, 232)    # brightest text, used sparingly
+BAR_RGB = (42, 48, 62)         # faint highlight behind the selected row
+CYAN_RGB = (112, 170, 230)     # soft sky blue: numbers, secondary information
+BLUE_RGB = (66, 140, 236)      # labels, highlighted headings
+PINK_RGB = (228, 96, 124)      # rose: titles, accents
+PURPLE_RGB = (150, 132, 214)
+HIGHLIGHT_RGB = BAR_RGB
+YELLOW_RGB = (228, 188, 96)    # amber: values, keys, section titles
+ORANGE_RGB = (218, 142, 88)
+RED_RGB = (222, 92, 108)
+GREEN_RGB = (122, 194, 124)
+GREY_RGB = (112, 118, 134)     # hints, prompts, quiet labels
+LINE_RGB = (58, 63, 76)        # separator lines
 
-# The base style every RESET returns to: light text on navy.
+# The base style every RESET returns to: soft text on charcoal.
 BASE = _on(TEXT_RGB, NAVY_RGB) if _BACKGROUND else ""
 RESET = _code("0") + BASE
 BOLD = _code("1")
@@ -114,14 +115,15 @@ PURPLE = _fg(*PURPLE_RGB)    # breadcrumbs, quiet emphasis
 WHITE = _fg(*WHITE_RGB)
 GREY = _fg(*GREY_RGB)        # hints, prompts
 LINE = _fg(*LINE_RGB)        # separator lines
-ACCENT = PINK                # titles and the logo
+ACCENT = PINK                # titles
 
-# Bars, as in htop: black text on a coloured background.
-HEADER = _on(BLACK_RGB, BAR_RGB)          # grey heading bar (htop's column header)
-HEADER_HI = _on(BLACK_RGB, CYAN_RGB)      # its highlighted part (htop's sorted "CPU%")
-SELECTED = _on(BLACK_RGB, HIGHLIGHT_RGB)  # selected row (htop's highlighted process)
-KEY = BOLD + _on(WHITE_RGB, BLACK_RGB)    # key name in the key bar (htop's "F1")
-KEY_LABEL = _on(BLACK_RGB, HIGHLIGHT_RGB)  # what the key does (htop's "Help")
+# Headings are plain coloured text (no filled bars); only the selected row
+# gets a faint background.
+HEADER = GREY                             # column headings
+HEADER_HI = BLUE                          # the heading of the selected column
+SELECTED = _on(WHITE_RGB, BAR_RGB) if _BACKGROUND else REVERSE  # selected row
+KEY = BLUE                                # key name in the key hints ("Q")
+KEY_LABEL = GREY                          # what the key does ("quit")
 
 MAX_WIDTH = 78
 
@@ -149,8 +151,8 @@ def clip(text: str, size: int) -> str:
 
 
 def gradient(steps: int) -> list:
-    """``steps`` colour codes running cyan -> blue -> purple -> pink (for the logo)."""
-    stops = (CYAN_RGB, BLUE_RGB, PURPLE_RGB, PINK_RGB)
+    """``steps`` colour codes running from light to deep blue (for the logo)."""
+    stops = ((150, 196, 246), BLUE_RGB, (46, 98, 186))
     out = []
     for i in range(steps):
         t = i / max(1, steps - 1) * (len(stops) - 1)
@@ -192,31 +194,39 @@ def rule(char: str = "─", color: str = LINE) -> None:
 
 
 def bar(text: str, note: str = "", size: int = 0) -> str:
-    """htop's column-header bar: ``text`` in black on cyan, then ``note`` in
-    black on grey, filling ``size`` columns (default: the usable width)."""
+    """A heading line: ``─ text ────── note ─`` with the title in bold rose,
+    the note in grey at the right and thin grey lines, ``size`` columns wide
+    (default: the usable width)."""
     size = size or width()
-    head = f" {text} "[:size]
-    rest = f" {note}"[:size - len(head)] if note else ""
-    return f"{HEADER_HI}{BOLD}{head}{RESET}{HEADER}{rest}{' ' * (size - len(head) - len(rest))}{RESET}"
+    head = f" {text} "[:max(0, size - 2)]
+    tail = f" {note} "[:max(0, size - 2 - len(head) - 2)] if note else ""
+    fill = max(0, size - 1 - len(head) - len(tail) - (1 if tail else 0))
+    out = f"{LINE}─{RESET}{ACCENT}{BOLD}{head}{RESET}{LINE}{'─' * fill}{RESET}"
+    if tail:
+        out += f"{GREY}{tail}{RESET}{LINE}─{RESET}"
+    return out
 
 
 def keybar(parts) -> str:
-    """htop-style key bar: each "key label" part as a white key name followed
-    by its label on a pink background ("Q quit" -> Q|quit)."""
+    """Quiet key hints: "key label" parts as a blue key name and a grey label,
+    separated by dots ("Q quit" -> Q quit · ...)."""
     out = []
     for part in parts:
         key, _, label = part.partition(" ")
         if key.islower():          # no key name, only a label ("type a number")
             key, label = "", part
-        out.append(f"{KEY} {key} {RESET}{KEY_LABEL}{label} {RESET}" if key else f"{KEY_LABEL} {label} {RESET}")
-    return "".join(out)
+        if not key:
+            out.append(f"{KEY_LABEL}{label}{RESET}")
+        else:
+            out.append(f"{KEY}{key}{RESET}" + (f" {KEY_LABEL}{label}{RESET}" if label else ""))
+    return " " + f" {LINE}·{RESET} ".join(out)
 
 
 def banner(title: str, subtitle: str = "") -> None:
-    """Standard module title block: one htop header bar, with the subtitle in
+    """Standard module title block: one heading line, with the subtitle in
     the bar when it fits and on the line below when it does not."""
     fits = len(title) + len(subtitle) + 3 <= width()
-    print(bar(title.upper(), subtitle if fits else ""))
+    print(bar(title, subtitle if fits else ""))
     if subtitle and not fits:
         print(f" {GREY}{subtitle}{RESET}")
 
@@ -224,7 +234,7 @@ def banner(title: str, subtitle: str = "") -> None:
 def section(title: str, note: str = "") -> None:
     """Heading for a part of a module's output, with an optional grey note."""
     extra = f" {GREY}{note}{RESET}" if note else ""
-    print(f"\n{CYAN}{BOLD}{title}{RESET}{extra}")
+    print(f"\n{YELLOW}{BOLD}{title}{RESET}{extra}")
     rule()
 
 
