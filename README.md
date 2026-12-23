@@ -71,9 +71,9 @@ Scoring uses the AZdecrypt n-gram models in `N-grams`: English 5-grams by defaul
 
 * **Menu:** arrow keys (or W/S) to move, Left/Right to switch column, PgUp/PgDn to jump between blocks, a tool's number to jump to it, Enter to open it. `C` sets the session ciphertext, `N` goes to the next tool the analyzer recommended, `L` sets the language, `P` opens the compute settings, `H` help, `A` about, `Q` quit. Ctrl+C inside a tool returns to the menu.
 * **Session ciphertext:** set it once with `C` (paste several lines or give a `.txt` path); every tool's ciphertext prompt then accepts Enter for it. The analyzer sets it automatically.
-* **Compute settings** (92, key `P`): the number of worker processes (Light, Balanced or Heavy preset, or any number) and their priority (below normal by default), saved per machine in `cct_settings.json` with the language. Each worker holds its own n-gram table (about 12 MB for 5-grams, 300 MB for 6-grams).
+* **Compute settings** (92, key `P`): the number of worker processes (Light, Balanced or Heavy preset, or any number) and their priority (below normal by default), saved per machine in `cct_settings.json` with the language. All workers share one n-gram table in memory (about 12 MB for 5-grams, 300 MB for 6-grams).
 * **GPU (OpenCL, comes with the graphics driver; optional):** `python scripts/native_tools.py gpu` lists and tunes GPUs; enable one from menu 91 (for that session) or with `CCT_GPU=1` (`CCT_GPU_DEVICE=<text>` picks one by name). Results are identical to the CPU.
-* Set `NO_COLOR` to turn colours off. The 5-gram model is cached in `N-grams/.cache/` after its first load.
+* Set `NO_COLOR` to turn colours off. 5- and 6-gram models are kept unpacked in `N-grams/.cache/` after their first use (12 MB and 309 MB each).
 
 ## Running the tests
 

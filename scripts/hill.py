@@ -3,7 +3,7 @@ in C: native/digraphic_hill.c) and a known-plaintext attack."""
 import itertools
 import math
 import time
-from ngram_scoring import ENGLISH_FREQUENCIES, current_language, default_ngram_path, load_ngram_scores
+from ngram_scoring import ENGLISH_FREQUENCIES, current_language, default_ngram_path, load_ngram_scores, text_to_codes
 
 from theme import RED, GREEN, YELLOW, GREY, RESET, banner, section, option
 from utils.utils import calculate_ioc
@@ -182,7 +182,7 @@ def known_plaintext_candidates(ciphertext, crib, matrix_size, position=None, alp
             if rep not in found:
                 plaintext = decrypt_hill(cipher_text, key, alphabet)
                 found[rep] = {'key_matrix': key, 'key_rep': rep, 'position': start, 'blocks': len(blocks),
-                              'plaintext': plaintext, 'fitness': fitness(bytes(alphabet.index(ch) for ch in plaintext))}
+                              'plaintext': plaintext, 'fitness': fitness(text_to_codes(plaintext))}
             break
     return sorted(found.values(), key=lambda r: (-r['blocks'], -r['fitness']))
 

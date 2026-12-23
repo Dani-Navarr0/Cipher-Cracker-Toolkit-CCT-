@@ -89,11 +89,9 @@ def _fitness_args(fitness):
         raise TypeError("fitness must be an annealing.Fitness (cipher_profile.fitness_function()); "
                         "the C engine computes it from the n-gram table") from None
     fixed = getattr(fitness, "fixed_factor", None)
-    if isinstance(scores, bytearray):
-        keep = (ctypes.c_uint8 * len(scores)).from_buffer(scores)
-    else:
-        keep = ctypes.c_char_p(bytes(scores))
-    return ctypes.cast(keep, ctypes.POINTER(ctypes.c_uint8)), keep, size, weight, -1.0 if fixed is None else float(fixed)
+    from native.fast import _scores_pointer
+    table = ctypes.cast(_scores_pointer(scores), ctypes.POINTER(ctypes.c_uint8))
+    return table, scores, size, weight, -1.0 if fixed is None else float(fixed)
 
 
 def _engine():

@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Every engine is its own .c file in this folder (they share cct_common.h).
 SOURCES = sorted(os.path.join(HERE, name) for name in os.listdir(HERE) if name.endswith(".c"))
 BUILD = os.path.join(HERE, "build")
-VERSION = 4
+VERSION = 5
 LIBRARY = os.path.join(BUILD, {"win32": "cct_native.dll", "darwin": "libcct_native.dylib"}.get(sys.platform,
                                                                                              "libcct_native.so"))
 # A different library file (for example a private test build); used as is.
@@ -166,22 +166,35 @@ def u8(values):
     return (ctypes.c_uint8 * max(1, len(values)))(*values)
 
 
+class _Buffer(ctypes.Structure):
+    """CPython's Py_buffer."""
+    _fields_ = [("buf", ctypes.c_void_p), ("obj", ctypes.c_void_p), ("len", ctypes.c_ssize_t),
+                ("itemsize", ctypes.c_ssize_t), ("readonly", ctypes.c_int), ("ndim", ctypes.c_int),
+                ("format", ctypes.c_void_p), ("shape", ctypes.c_void_p), ("strides", ctypes.c_void_p),
+                ("suboffsets", ctypes.c_void_p), ("internal", ctypes.c_void_p)]
+
+
+_get_buffer = ctypes.PYFUNCTYPE(ctypes.c_int, ctypes.py_object, ctypes.POINTER(_Buffer), ctypes.c_int)(
+    ("PyObject_GetBuffer", ctypes.pythonapi))
 _table_cache = {}
 
 
-def scores_u8(scores):
-    """An n-gram table as a uint8 array for the C engines, made once per table
-    (a bytearray is shared without copying; bytes are copied once). Copying the
-    11.9 MB 5-gram table on every call cost more than many searches."""
+def table_address(scores):
+    """The address of an n-gram table (bytes, bytearray or a view of a mapped
+    file) for the C engines, which only read it. Never copies: ctypes' own
+    from_buffer refuses read-only memory, so this asks CPython for the buffer.
+    The table is kept alive from then on; found once per table."""
     cached = _table_cache.get(id(scores))
-    if cached is not None and cached[0] is scores:
-        return cached[1]
-    if isinstance(scores, bytearray):
-        array = (ctypes.c_uint8 * len(scores)).from_buffer(scores)
-    else:
-        array = (ctypes.c_uint8 * len(scores)).from_buffer_copy(scores)
-    _table_cache[id(scores)] = (scores, array)
-    return array
+    if cached is None or cached[0] is not scores:
+        buffer = _Buffer()
+        _get_buffer(scores, ctypes.byref(buffer), 0)     # raises TypeError when it is not a buffer
+        cached = _table_cache[id(scores)] = (scores, buffer)
+    return cached[1].buf
+
+
+def scores_u8(scores):
+    """An n-gram table as a uint8 array for the C engines, without copying it."""
+    return (ctypes.c_uint8 * len(scores)).from_address(table_address(scores))
 
 
 def i32(values):

@@ -20,6 +20,7 @@ import native  # noqa: E402
 from test_cipher_profile import PLAINTEXT  # noqa: E402
 
 NATIVE = native.available()
+WORKERS = 4      # processes of each full Gromark solve; the jobs and the results are the same for any number
 
 
 # ---- test-only references (the toolkit itself runs only the C engines) ----
@@ -402,11 +403,11 @@ class GromarkTests(unittest.TestCase):
             self.assertEqual((primers[0], signs[0], list(s_io)), (12345, 1, list(range(26))))
 
     def test_solve_planted_both_directions(self):
-        """Full ciphertext-only run (screen + refine in C, two worker processes)."""
+        """Full ciphertext-only run (screen + refine in C, in worker processes)."""
         import gromark_solver as g
         for sign, primer in ((1, (2, 3, 4, 5, 2)), (-1, (8, 0, 6, 1, 7))):
             cipher, alphabet = self.planted(n=250, seed=9, primer=primer, sign=sign)
-            best = g.solve(cipher, workers=2)[0]
+            best = g.solve(cipher, workers=WORKERS)[0]
             self.assertEqual(best[4], PLAINTEXT[:250])
             self.assertEqual((best[1], best[2]), ("".join(map(str, primer)), sign))
             self.assertEqual(best[3], alphabet)
@@ -495,7 +496,7 @@ class GromarkTests(unittest.TestCase):
         import gromark_solver as g
         from ngram_scoring import text_to_codes
         stages = []
-        best = g.solve(text_to_codes(self.CC_CIPHER), workers=2, progress=stages.append)[0]
+        best = g.solve(text_to_codes(self.CC_CIPHER), workers=WORKERS, progress=stages.append)[0]
         self.assertTrue(any(stage.startswith("annealing round") for stage in stages))
         self.assertEqual(best[1:], ("32941", 1, self.CC_ALPHABET, text_to_codes(self.CC_PLAIN)))
 
@@ -556,7 +557,7 @@ class GromarkTests(unittest.TestCase):
         every returned plaintext is distinct."""
         import gromark_solver as g
         cipher, primer = self.stalled_case()
-        results = g.solve(cipher, workers=2)
+        results = g.solve(cipher, workers=WORKERS)
         self.assertEqual(results[0][4], PLAINTEXT[:150])
         self.assertEqual((results[0][1], results[0][2]), ("".join(map(str, primer)), 1))
         self.assertEqual(len({r[4] for r in results}), len(results))
@@ -600,7 +601,7 @@ class GromarkTranspositionTests(unittest.TestCase):
         cipher = g.encrypt(plain, [int(d) for d in gt.TEST_PRIMER], mixed, 10, 1)
         running = gt.generate_running_key(gt.TEST_PRIMER, len(cipher))
         self.assertEqual(gt.decrypt_gromark(codes_to_text(cipher), mixed, running), codes_to_text(plain).lower())
-        best = g.solve(cipher, workers=2)[0]
+        best = g.solve(cipher, workers=WORKERS)[0]
         self.assertEqual((best[1], best[2], best[3]), (gt.TEST_PRIMER, 1, mixed))
         self.assertEqual(best[4], plain)
 

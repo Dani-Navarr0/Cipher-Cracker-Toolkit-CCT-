@@ -87,8 +87,7 @@ def best_order(codes, width, mode, ngram_model, prefix=()):
         ctx, codes, width, mode, range(len(codes)))
     others = [ctx.buffer(_u8(list(prefix) or [0]), read_only=True), ctx.buffer(_u8(rest or [0]), read_only=True),
               ctx.buffer((ctypes.c_uint64 * 21)(*[math.factorial(k) for k in range(21)]), read_only=True),
-              ctx.buffer(ngram_model.scores if isinstance(ngram_model.scores, (bytes, bytearray))
-                         else bytes(ngram_model.scores), read_only=True)]
+              ctx.buffer(ngram_model.scores, read_only=True)]
     prefix_b, rest_b, fact_b, scores_b = others
     per_item = _per_item("perm_score")
     best = (-1, 0)
@@ -179,42 +178,57 @@ def _device_key():
 
 
 def benchmark(kernel, per_item, repeats=2):
-    """Column orders per second on the current device for one kernel."""
+    """Column orders per second on the current device for one kernel (10! orders).
+    The kernel is built, by a small search, before the timing starts, and a run
+    that takes over a second is not repeated."""
     import random
     import time
     global PER_ITEM
     rng = random.Random(1)
     codes = bytes(rng.randrange(26) for _ in range(120))
+    model = type("Model", (), {"size": 4, "scores": bytes(26 ** 4)})()
+
+    def seconds(prefix):
+        started = time.perf_counter()
+        if kernel == "perm_score":
+            best_order(codes, 11, "write_rows_read_cols", model, prefix=prefix)
+        else:
+            crib_records(codes, list(range(20, 40)), bytes(8 * 20 * 26), 8, 11, "write_rows_read_cols", prefix,
+                         list(range(1, 25)), 30)
+        return time.perf_counter() - started
+
     saved, PER_ITEM = PER_ITEM, per_item
     try:
-        best = 0.0
-        for _ in range(repeats):
-            started = time.time()
-            if kernel == "perm_score":
-                model = type("Model", (), {"size": 4, "scores": bytes(26 ** 4)})()
-                best_order(codes, 11, "write_rows_read_cols", model, prefix=(0,))
-            else:
-                crib_pos = list(range(20, 40))
-                crib_records(codes, crib_pos, bytes(8 * 20 * 26), 8, 11, "write_rows_read_cols", (0,), list(range(1, 25)), 30)
-            best = max(best, math.factorial(10) / (time.time() - started))
-        return best
+        seconds((0, 1, 2, 3, 4, 5))
+        fastest = seconds((0,))
+        for _ in range(repeats - 1):
+            if fastest > 1:
+                break
+            fastest = min(fastest, seconds((0,)))
+        return math.factorial(10) / fastest
     finally:
         PER_ITEM = saved
+
+
+def _read_tuning():
+    import json
+    try:
+        with open(TUNING, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
 
 
 def tuned_per_item(kernel, retune=False):
     """Fastest orders-per-work-item for this device and kernel, measured once and cached."""
     import json
     key = f"{_device_key()} | {kernel}"
-    try:
-        with open(TUNING, encoding="utf-8") as handle:
-            table = json.load(handle)
-    except (OSError, ValueError):
-        table = {}
+    table = _read_tuning()
     if key in table and not retune:
         return table[key]["per_item"]
     speeds = {choice: benchmark(kernel, choice) for choice in PER_ITEM_CHOICES}
     best = max(speeds, key=speeds.get)
+    table = _read_tuning()           # another process may have added its own entry during the benchmark
     table[key] = {"per_item": best, "orders_per_second": {str(k): round(v) for k, v in speeds.items()}}
     os.makedirs(os.path.dirname(TUNING), exist_ok=True)
     with open(TUNING, "w", encoding="utf-8") as handle:

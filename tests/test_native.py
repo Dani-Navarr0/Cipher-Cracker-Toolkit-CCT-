@@ -7,7 +7,9 @@ Tests that need the C library or a GPU are skipped when those are missing
 import os
 import random
 import sys
+import tempfile
 import unittest
+import unittest.mock
 from itertools import permutations
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,30 +45,73 @@ def encrypt_columnar(plain_codes, width, layout, order):
 
 def reference_records(codes, crib_pos, valtab, ncombo, width, mode, prefix, periods, min_checks,
                    start_tail=None, max_orders=None):
-    """Test-only reference search (the toolkit runs the C engine): ([(column order, combo, order, period, checks)], orders)."""
-    ncrib = len(crib_pos)
+    """Test-only reference search (the toolkit runs the C engine): ([(column order, combo, order, period, checks)], orders).
+
+    A clue's implied key values under all alphabet combos are held side by side
+    in one integer, one byte per combo. XOR of two clues then has a zero byte
+    exactly in the combos where they agree, so one pass over the clues tests
+    every combo, and it stops at the clue that leaves no combo standing."""
+    n, ncrib = len(codes), len(crib_pos)
+    implied = [[int.from_bytes(valtab[k * 26 + letter::ncrib * 26], "little") for letter in range(26)]
+               for k in range(ncrib)]                    # values 0-25: no carry between the bytes below
+    sevens, tops = (int.from_bytes(bytes([b]) * ncombo, "little") for b in (0x7F, 0x80))
+    permute = make_permuter(n, width, mode)              # moves bytes: positions go through as low and high byte
+    low, high = bytes(i % 256 for i in range(n)), bytes(i // 256 for i in range(n))
     fixed = [(period, crib.same_slot_pairs(crib_pos, period)) for period in periods]
-    rest = sorted(c for c in range(width) if c not in prefix)
     records, orders = [], 0
-    tails = permutations(rest)
-    if start_tail is not None:
-        tails = (t for t in permutations(rest) if list(t) >= list(start_tail))
-    for tail in tails:
+    for tail in permutations(sorted(c for c in range(width) if c not in prefix)):
+        if start_tail is not None and list(tail) < list(start_tail):
+            continue
         if max_orders is not None and orders >= max_orders:
             break
-        key = list(prefix) + list(tail)
-        src = crib.source_positions(len(codes), width, mode, key)
-        slots = [src[p] for p in crib_pos]
-        letters = [codes[s] for s in slots]
-        moving = [(period, crib.same_slot_pairs(slots, period)) for period in periods]
         orders += 1
-        for combo in range(ncombo):
-            values = [valtab[(combo * ncrib + k) * 26 + letters[k]] for k in range(ncrib)]
-            for order, plan in ((0, fixed), (1, moving)):
-                for period, pairs in plan:
-                    if len(pairs) >= min_checks and all(values[a] == values[b] for a, b in pairs):
-                        records.append((key, combo, order, period, len(pairs)))
+        key = list(prefix) + list(tail)
+        src = permute(low, key)
+        slots = [src[p] for p in crib_pos]
+        if n > 256:
+            src = permute(high, key)
+            slots = [s + 256 * src[p] for s, p in zip(slots, crib_pos)]
+        values = [row[codes[s]] for row, s in zip(implied, slots)]
+        found = []
+        for period, pairs in fixed:                      # order 0: key slot = plaintext position mod period
+            differ = 0
+            for a, b in pairs:
+                differ |= values[a] ^ values[b]
+                if (differ + sevens) & tops == tops:     # no zero byte left: every combo has failed
+                    break
+            else:
+                found.append((0, period, len(pairs), differ))
+        for period in periods:                           # order 1: key slot = ciphertext position mod period
+            differ, checks, last = 0, 0, {}
+            for slot, value in zip(slots, values):
+                slot %= period
+                if slot in last:
+                    checks += 1
+                    differ |= last[slot] ^ value
+                    if (differ + sevens) & tops == tops:
+                        break
+                last[slot] = value
+            else:
+                found.append((1, period, checks, differ))
+        if found:
+            records += [(key, combo, order, period, checks) for combo in range(ncombo)
+                        for order, period, checks, differ in found
+                        if checks >= min_checks and not (differ >> (8 * combo)) & 255]
     return records, orders
+
+
+def with_sizes(sizes, search, *args):
+    """[(orders per work-item, GPU search(*args))] for each of ``sizes``.
+    Setting the size keeps the tests off gpu.tuned_per_item, whose first run on a
+    machine benchmarks the GPU and writes into scripts/native/build. The small
+    sizes only get small searches: with sizes 1 and 16, launches of 8! orders and
+    more took 40 s and longer on an NVIDIA T550 while a second process used it."""
+    from native import gpu
+    results = []
+    for size in sizes:
+        with unittest.mock.patch.object(gpu, "PER_ITEM", size):
+            results.append((size, search(*args)))
+    return results
 
 
 class DescriptorTests(unittest.TestCase):
@@ -92,9 +137,9 @@ class DescriptorTests(unittest.TestCase):
                                for c, b, k in desc]
                         self.assertEqual(got, list(permute(bytes(range(length)), key)), (length, width, layout))
 
-    def test_long_text_positions_match_make_permuter_on_letters(self):
+    def test_source_positions_match_make_permuter_on_letters(self):
         rng = random.Random(2)
-        for length in (300, 517):
+        for length in (60, 97, 255, 256, 257, 300, 517):
             for width in (7, 13):
                 for layout in LAYOUTS:
                     key = rng.sample(range(width), width)
@@ -187,7 +232,10 @@ class KnownPlaintextTests(unittest.TestCase):
                     python = reference_records(*args)
                     self.assertEqual(python, crib.native_records(*args), (len(codes), width, layout))
                     if opencl.pick_device() is not None and len(codes) <= 256:
-                        self.assertEqual(sorted(python[0]), sorted(gpu.crib_records(*args)[0]))
+                        sizes = gpu.PER_ITEM_CHOICES if width == 5 else gpu.PER_ITEM_CHOICES[-1:]
+                        for size, (records, _) in with_sizes(sizes, gpu.crib_records, *args):
+                            self.assertEqual(sorted(python[0]), sorted(records),
+                                             (len(codes), width, layout, size))
 
     def test_planted_solution_is_found(self):
         rng = random.Random(7)
@@ -228,11 +276,51 @@ class GpuTests(unittest.TestCase):
                         os.environ["CCT_GPU"] = "0"
                         from native import perm
                         cpu = perm.best_order(ciphertext, width, layout, model)
-                        self.assertEqual(gpu.best_order(codes, width, layout, model), cpu, (props["name"], width))
+                        sizes = gpu.PER_ITEM_CHOICES if width == 6 else gpu.PER_ITEM_CHOICES[-1:]
+                        for size, order in with_sizes(sizes, gpu.best_order, codes, width, layout, model):
+                            self.assertEqual(order, cpu, (props["name"], width, size))
             finally:
                 os.environ.pop("CCT_GPU_DEVICE", None)
                 os.environ.pop("CCT_GPU", None)
                 gpu._contexts.clear()
+
+    def test_tuning_keeps_the_fastest_size_and_measures_once(self):
+        """tuned_per_item: one benchmark per size, the fastest size cached in the
+        tuning file and used by both searches; the real benchmark runs on both kernels."""
+        from native import gpu, opencl, perm
+        model = load_ngram_scores(resolve_ngram_path(4))
+        codes = text_to_codes(ENGLISH[:100])
+        crib_pos = list(range(10, 30))
+        combos = crib.make_combos({"AZ": crib.ALPHABET})
+        known = (encrypt_columnar(codes, 7, LAYOUTS[0], [3, 0, 6, 2, 5, 1, 4]), crib_pos,
+                 crib.value_table(combos, [codes[p] for p in crib_pos]), len(combos), 7, LAYOUTS[0], (),
+                 list(range(1, 13)), 2)
+        launches, run = [], opencl.Context.run
+
+        def record(context, kernel, arguments, items):
+            launches.append((kernel, items))
+            return run(context, kernel, arguments, items)
+        speeds = dict(zip(gpu.PER_ITEM_CHOICES, (1.0, 3.0, 4.0, 2.0)))
+        with tempfile.TemporaryDirectory() as folder:
+            with unittest.mock.patch.object(gpu, "TUNING", os.path.join(folder, "gpu_tuning.json")):
+                with unittest.mock.patch.object(gpu, "benchmark", side_effect=lambda _, size: speeds[size]) as bench:
+                    for _ in range(2):                   # the second call reads the file
+                        self.assertEqual(gpu.tuned_per_item("perm_score"), gpu.PER_ITEM_CHOICES[2])
+                    self.assertEqual([call.args for call in bench.call_args_list],
+                                     [("perm_score", size) for size in gpu.PER_ITEM_CHOICES])
+                    with unittest.mock.patch.object(opencl.Context, "run", record):
+                        self.assertEqual(gpu.best_order(codes, 7, LAYOUTS[0], model),
+                                         perm.best_order(ENGLISH[:100], 7, LAYOUTS[0], model))
+                        self.assertEqual(bench.call_count, len(gpu.PER_ITEM_CHOICES))
+                        records, orders = gpu.crib_records(*known)          # its kernel is tuned on first use
+                    self.assertEqual(bench.call_count, 2 * len(gpu.PER_ITEM_CHOICES))
+                    expected = crib.native_records(*known)
+                    self.assertTrue(expected[0])
+                    self.assertEqual((sorted(records), orders), (sorted(expected[0]), expected[1]))
+                    # 7! = 5,040 orders at the fastest size, 128 per work-item: 40 work-items
+                    self.assertEqual(launches, [("perm_score", 40), ("crib_periodic", 40)])
+        for kernel in ("perm_score", "crib_periodic"):
+            self.assertGreater(gpu.benchmark(kernel, gpu.PER_ITEM_CHOICES[-1], repeats=1), 0)
 
 
 if __name__ == "__main__":

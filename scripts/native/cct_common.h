@@ -48,12 +48,21 @@ static inline int64_t cct_ngram_modulus(int size) {
     for (int i = 0; i < size - 1; i++) m *= 26;
     return m;
 }
-/* ngram_scoring.ngram_total: sum of table scores of every overlapping n-gram (codes 0-25). */
+/* Rolling n-gram index: after `index = index * 26 + code` the index covers `size`
+ * letters; subtracting the oldest letter's code * 26^(size-1) (`top`) makes room
+ * for the next one. The same integers as (index % top) * 26 + code, without a
+ * 64-bit division per letter. Codes must be 0-25: a higher one moves the index
+ * out of the table. */
+/* ngram_scoring.ngram_total: sum of table scores of every overlapping n-gram. */
 static inline int64_t cct_total(const uint8_t *codes, int n, const uint8_t *scores, int size) {
-    if (n < size) return 0;
-    int64_t modulus = cct_ngram_modulus(size), index = 0, total = 0;
+    if (n < size || size < 1) return 0;
+    int64_t top = cct_ngram_modulus(size), index = 0, total = 0;
     for (int i = 0; i < size - 1; i++) index = index * 26 + codes[i];
-    for (int i = size - 1; i < n; i++) { index = (index % modulus) * 26 + codes[i]; total += scores[index]; }
+    for (int i = size - 1; i < n; i++) {
+        index = index * 26 + codes[i];
+        total += scores[index];
+        index -= codes[i - size + 1] * top;
+    }
     return total;
 }
 /* letter_entropy(codes) ** weight (annealing.letter_entropy). */

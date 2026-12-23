@@ -26,10 +26,11 @@ class WordListTests(unittest.TestCase):
             path = ns.word_list_path(None, language)
             self.assertEqual(path.name, f"{language}.txt", language)
             with open(path, encoding="utf-8") as handle:
-                words = [line.strip() for line in handle if line.strip()]
+                words = [word for word in map(str.strip, handle) if word]
             self.assertGreater(len(words), 20_000, language)
             if language != "english":      # the English list keeps a few entries with hyphens or digits
-                self.assertTrue(all(w.isascii() and w.isalpha() and w.islower() for w in words), language)
+                letters = "".join(words)   # no word is empty: all of them are a-z exactly when the joined text is
+                self.assertTrue(letters.isascii() and letters.isalpha() and letters.islower(), language)
 
     def test_resolution(self):
         with session("english"):

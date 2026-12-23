@@ -72,6 +72,8 @@ typedef struct {
     uint8_t *wcur, *walt;
     int64_t tcur, talt;
     int windows_ready;
+    int32_t *differ;          /* positions of the letters a move changed */
+    double *term;             /* term[k] = p log2 p with p = k / n (entropy of a letter count) */
 } Stack;
 
 /* ------------------------------------------------------------ decryption */
@@ -112,36 +114,49 @@ static double score_new_plaintext(Stack *S) {
     const uint8_t *now = S->alt[S->nlayers - 1], *old = S->cur[S->nlayers - 1];
     int n = S->n, size = S->size, nw = n - size + 1;
     if (nw <= 0) { S->talt = 0; return -9999.0; }
-    int64_t modulus = cct_ngram_modulus(size), index = 0, total;
+    int64_t modulus = cct_ngram_modulus(size), index = 0, total = S->tcur;
     const uint8_t *scores = S->scores;
     uint8_t *win = S->walt;
-    if (!S->windows_ready) {
+    int differ = 0;
+    if (S->windows_ready)                              /* no branch on the letters to mispredict */
+        for (int i = 0; i < n; i++) { S->differ[differ] = i; differ += now[i] != old[i]; }
+    if (!S->windows_ready || differ * size > nw / 2) {     /* most windows change: look them all up */
         total = 0;
         for (int i = 0; i < size - 1; i++) index = index * 26 + now[i];
         for (int i = size - 1; i < n; i++) {
-            index = (index % modulus) * 26 + now[i];
+            index = index * 26 + now[i];
             win[i - size + 1] = scores[index];
             total += scores[index];
+            index -= now[i - size + 1] * modulus;      /* drop the oldest letter */
         }
         S->windows_ready = 1;
     } else {
         memcpy(win, S->wcur, (size_t)nw);
-        total = S->tcur;
-        int last_change = -size;
-        for (int i = 0; i < size - 1; i++) { index = index * 26 + now[i]; if (now[i] != old[i]) last_change = i; }
-        for (int i = size - 1; i < n; i++) {
-            index = (index % modulus) * 26 + now[i];
-            if (now[i] != old[i]) last_change = i;
-            if (last_change > i - size) {
-                int w = i - size + 1;
+        int next = 0, ready = -1;                      /* first window not yet looked up; window `index` is ready for */
+        for (int d = 0; d < differ; d++) {
+            int i = S->differ[d], lo = i - size + 1, hi = i < nw ? i : nw - 1;
+            if (lo < next) lo = next;
+            if (lo > hi) continue;
+            if (lo != ready) { index = 0; for (int k = 0; k < size - 1; k++) index = index * 26 + now[lo + k]; }
+            for (int w = lo; w <= hi; w++) {
+                index = index * 26 + now[w + size - 1];
                 uint8_t value = scores[index];
+                index -= now[w] * modulus;
                 total += (int64_t)value - win[w];
                 win[w] = value;
             }
+            next = ready = hi + 1;
         }
     }
     S->talt = total;
-    double factor = S->fixed >= 0 ? S->fixed : cct_entropy_factor(now, n, S->weight);
+    double factor = S->fixed;
+    if (factor < 0) {                         /* cct_entropy_factor with its logarithms from the table */
+        int counts[26] = {0};
+        double entropy = 0.0;
+        for (int i = 0; i < n; i++) counts[now[i]]++;
+        for (int c = 0; c < 26; c++) if (counts[c]) entropy -= S->term[counts[c]];
+        factor = pow(entropy, S->weight);
+    }
     return (double)total / nw * factor;
 }
 
@@ -252,7 +267,7 @@ EXPORT void cct_layered_free(Stack *S) {
         free(S->cur[j]); free(S->alt[j]);
         free(S->layer[j].d_col); free(S->layer[j].d_base); free(S->layer[j].d_kind);
     }
-    free(S->cipher); free(S->wcur); free(S->walt);
+    free(S->cipher); free(S->wcur); free(S->walt); free(S->differ); free(S->term);
     free(S);
 }
 
@@ -273,7 +288,14 @@ EXPORT Stack *cct_layered_new(const uint8_t *cipher, int32_t n, int32_t nlayers,
     rng_seed(&S->rng, seed);
     S->cipher = malloc((size_t)n);
     S->wcur = malloc((size_t)n); S->walt = malloc((size_t)n);
-    if (!S->cipher || !S->wcur || !S->walt) { free(S->cipher); free(S->wcur); free(S->walt); free(S); return NULL; }
+    S->differ = malloc(sizeof(int32_t) * (size_t)n);
+    S->term = malloc(sizeof(double) * ((size_t)n + 1));
+    if (!S->cipher || !S->wcur || !S->walt || !S->differ || !S->term) {
+        free(S->cipher); free(S->wcur); free(S->walt); free(S->differ); free(S->term); free(S);
+        return NULL;
+    }
+    S->term[0] = 0.0;
+    for (int k = 1; k <= n; k++) { double p = (double)k / n; S->term[k] = p * log2(p); }
     memcpy(S->cipher, cipher, (size_t)n);
     double total_weight = 0.0, running = 0.0;
     for (int j = 0; j < nlayers; j++) total_weight += weights[j];

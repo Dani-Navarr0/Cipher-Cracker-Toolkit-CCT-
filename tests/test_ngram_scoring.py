@@ -1,14 +1,21 @@
 import gzip
+import os
 import pickle
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.ngram_scoring import (
+SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+if SCRIPTS not in sys.path:        # ngram_scoring imports the native package from there
+    sys.path.insert(0, SCRIPTS)
+
+from scripts.ngram_scoring import (  # noqa: E402
     DEFAULT_NGRAM_PATH,
     add_spaces,
     load_spacing_model,
     load_ngram_scores,
+    ngram_total,
     resolve_ngram_path,
     score_text,
 )
@@ -19,7 +26,7 @@ class NgramScoringTests(unittest.TestCase):
         model = load_ngram_scores(DEFAULT_NGRAM_PATH)
 
         self.assertEqual(model.size, 5)
-        self.assertIsInstance(model.scores, bytearray)
+        self.assertIsInstance(model.scores, (bytearray, memoryview))   # a view when N-grams/.cache is usable
         self.assertEqual(len(model.scores), 26 ** 5)
         self.assertTrue(any(model.scores))
         index = ((((19 * 26 + 7) * 26 + 4) * 26 + 17) * 26) + 4
@@ -38,6 +45,13 @@ class NgramScoringTests(unittest.TestCase):
         self.assertEqual(len(model.scores), 26 ** 3)
         index = (19 * 26 + 7) * 26 + 4
         self.assertEqual(score_text("THE", model), 255 - model.scores[index])
+
+    def test_codes_that_are_not_letters_are_refused(self):
+        scores = load_ngram_scores(resolve_ngram_path(3)).scores
+        self.assertEqual(ngram_total(bytes([19, 7, 4]), scores, 3), scores[(19 * 26 + 7) * 26 + 4])
+        for codes in (bytes([26, 0, 0, 0]), bytes([0, 0, 0, 255]), bytes([26])):
+            with self.assertRaises(ValueError):
+                ngram_total(codes, scores, 3)
 
     def test_unlisted_ngrams_receive_zero_source_score(self):
         self.assertEqual(score_text("zzzzz", {"AAAAA": 200}), 255)

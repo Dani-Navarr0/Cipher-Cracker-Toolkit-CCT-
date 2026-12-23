@@ -17,25 +17,9 @@
 
 /* ------------------------------------------------------------------ helpers */
 
-/* ngram_scoring.ngram_total without a division per letter: the rolling index
- * drops the oldest letter by subtraction (same integer total as cct_total). */
-static inline int64_t rolling_total(const uint8_t *codes, int n, const uint8_t *scores, int size) {
-    if (n < size || size < 1) return 0;
-    int64_t top = 1;                         /* 26^(size-1): weight of the oldest letter */
-    for (int i = 0; i < size - 1; i++) top *= 26;
-    int64_t index = 0, total = 0;
-    for (int i = 0; i < size - 1; i++) index = index * 26 + codes[i];
-    for (int i = size - 1; i < n; i++) {
-        index = index * 26 + codes[i];
-        total += scores[index];
-        index -= codes[i - size + 1] * top;
-    }
-    return total;
-}
-
 static inline double cost_of(const uint8_t *codes, int n, const uint8_t *scores, int size) {
     if (n < size) return INFINITY;
-    return 255.0 - (double)rolling_total(codes, n, scores, size) / (n - size + 1);
+    return 255.0 - (double)cct_total(codes, n, scores, size) / (n - size + 1);
 }
 
 static inline double ioc_of(int64_t pairs, int64_t total) {

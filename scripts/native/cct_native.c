@@ -26,7 +26,7 @@
 #define MAXCRIB 128
 #define MAXP 128
 
-EXPORT int32_t cct_native_version(void) { return 4; }
+EXPORT int32_t cct_native_version(void) { return 5; }
 
 typedef struct {
     int32_t n;                    /* text length (letters) */
@@ -57,10 +57,18 @@ static int64_t order_total(const Layout *t, const uint8_t *key, const uint8_t *s
     key_tables(t, key, start, rank, prank);
     if (t->n < size) return 0;
     int64_t index = 0, total = 0;
-    for (int i = 0; i < size - 1; i++) index = index * 26 + t->cipher[source_of(t, i, start, rank, prank)];
+    uint8_t recent[16];                      /* the last letters (n-grams have at most 6) */
+    for (int i = 0; i < size - 1; i++) {
+        uint8_t code = t->cipher[source_of(t, i, start, rank, prank)];
+        recent[i & 15] = code;
+        index = index * 26 + code;
+    }
     for (int i = size - 1; i < t->n; i++) {
-        index = (index % modulus) * 26 + t->cipher[source_of(t, i, start, rank, prank)];
+        uint8_t code = t->cipher[source_of(t, i, start, rank, prank)];
+        recent[i & 15] = code;
+        index = index * 26 + code;
         total += scores[index];
+        index -= recent[(i - size + 1) & 15] * modulus;    /* drop the oldest letter (no division) */
     }
     return total;
 }
@@ -235,8 +243,12 @@ EXPORT int64_t cct_crib_columnar_periodic(
 /* ---------------------------------------------------------------- shared scoring (version 2) */
 
 /* ngram_scoring.ngram_total: sum of the table scores of every overlapping
- * n-gram of `codes` (0-25), rolling index. */
+ * n-gram of `codes`, rolling index. -1 when a code is above 25: it would read
+ * outside the table. (The engines' own loops only ever hold codes 0-25.) */
 EXPORT int64_t cct_ngram_total(const uint8_t *codes, int32_t n, const uint8_t *scores, int32_t size) {
+    uint8_t highest = 0;
+    for (int32_t i = 0; i < n; i++) if (codes[i] > highest) highest = codes[i];
+    if (highest > 25) return -1;
     return cct_total(codes, n, scores, size);
 }
 

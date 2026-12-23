@@ -1,7 +1,10 @@
 import glob
+import mmap
 import os
 import gzip
 import re
+import secrets
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -9,8 +12,12 @@ from pathlib import Path
 
 NGRAM_DIRECTORY = Path(__file__).resolve().parent.parent / "N-grams"
 SPACES_DIRECTORY = NGRAM_DIRECTORY / "Spaces"
-# Parsed text-format models are cached here as raw binary tables (git-ignored).
+# Raw binary tables of the models (git-ignored), mapped by every process that
+# scores with them, so they all use one copy in memory: see _shared_table().
 CACHE_DIRECTORY = NGRAM_DIRECTORY / ".cache"
+# A smaller .gz table (2- to 4-grams) unpacks in milliseconds and fits a core's
+# own cache: each process keeps its own.
+SHARED_TABLE_BYTES = 1 << 20
 DEFAULT_NGRAM_SIZE = 5
 _NGRAM_FILES = {
     2: "2-grams_english_jarlve_reddit_v1912.gz",
@@ -63,14 +70,17 @@ def _native_ngram_total():
     def total(codes, scores, ngram_size):
         if not isinstance(codes, bytes):
             codes = bytes(codes)
-        return function(codes, len(codes), pointer(scores), ngram_size)
+        found = function(codes, len(codes), pointer(scores), ngram_size)
+        if found < 0:
+            raise ValueError("n-gram scoring takes letter codes 0-25 only")
+        return found
     return total
 
 
 _c_total = _native_ngram_total()
 
 
-def ngram_total(codes: bytes | bytearray, scores: bytes | bytearray, ngram_size: int) -> int:
+def ngram_total(codes: bytes | bytearray, scores: bytes | bytearray | memoryview, ngram_size: int) -> int:
     """Sum of the table scores of every overlapping n-gram of ``codes`` (0-25
     letter codes), computed in C. The hot loop of every solver. Raises
     native.NativeUnavailable (with build instructions) when the C library is
@@ -92,7 +102,9 @@ class NgramModel:
     path: Path
 
     @property
-    def scores(self) -> bytearray | bytes:
+    def scores(self) -> bytes | bytearray | memoryview:
+        """The table, one byte per n-gram: a read-only view of the copy all
+        processes share, or bytes / a bytearray of this process alone."""
         return _load_model_data(str(self.path), self.size)
 
 
@@ -308,7 +320,9 @@ def _load_spacing_model_data(file_path: str, ngram_size: int, alphabet: str) -> 
 
 
 def add_spaces(text: str, model: SpacingNgramModel) -> str:
-    """Insert word boundaries using the selected space-aware n-gram model."""
+    """Insert word boundaries: the spacing with the highest mean score under the
+    space-aware n-gram model, with a space before and after the text (in C,
+    native/spacing.c). Only the characters of the model's alphabet are kept."""
     alphabet_indices = {char: index for index, char in enumerate(model.alphabet)}
     letters = "".join(
         char for char in text.upper()
@@ -316,74 +330,10 @@ def add_spaces(text: str, model: SpacingNgramModel) -> str:
     )
     if not letters:
         return ""
-
-    scores = model.scores
-    ngram_size = model.size
-    alphabet_size = len(model.alphabet)
-    space = alphabet_indices[" "]
-    suffix_modulus = alphabet_size ** (ngram_size - 1)
-
-    # The text is modelled as " " + letters (with optional spaces) + " ".
-    # A suffix is the last (ngram_size - 1) symbols packed into an integer.
-    # Its length is implied by the symbol count, which is fixed for every
-    # state at a given position: 1 + letters consumed + spaces inserted.
-    def append_symbol(suffix: int, symbol_count: int, symbol: int, score: int) -> tuple[int, int]:
-        ngram_index = suffix * alphabet_size + symbol
-        if symbol_count + 1 >= ngram_size:
-            score += scores[ngram_index]
-        return ngram_index % suffix_modulus, score
-
-    # Keep separate paths by suffix and number of inserted spaces so each
-    # state has the same eventual n-gram count and can be safely merged
-    # (the final objective is a mean, so it does not decompose otherwise).
-    # Each step stores a back-pointer instead of copying the output string,
-    # which turns the O(n^3) character copying into O(n^2) state updates.
-    initial_suffix, initial_score = append_symbol(0, 0, space, 0)
-    paths: dict[tuple[int, int], int] = {(initial_suffix, 0): initial_score}
-    # history[position][state] = (previous state, whether a space precedes the letter)
-    history: list[dict[tuple[int, int], tuple[tuple[int, int], bool]]] = []
-    for position, letter in enumerate(letters):
-        letter_code = alphabet_indices[letter]
-        next_paths: dict[tuple[int, int], int] = {}
-        back_pointers: dict[tuple[int, int], tuple[tuple[int, int], bool]] = {}
-        choices = (False, True) if position else (False,)
-        for state, score in paths.items():
-            suffix, space_count = state
-            for insert_space in choices:
-                symbol_count = 1 + position + space_count
-                next_suffix, next_score = suffix, score
-                next_space_count = space_count
-                if insert_space:
-                    next_suffix, next_score = append_symbol(next_suffix, symbol_count, space, next_score)
-                    symbol_count += 1
-                    next_space_count += 1
-                next_suffix, next_score = append_symbol(next_suffix, symbol_count, letter_code, next_score)
-                next_state = (next_suffix, next_space_count)
-                current = next_paths.get(next_state)
-                if current is None or next_score > current:
-                    next_paths[next_state] = next_score
-                    back_pointers[next_state] = (state, insert_space)
-        paths = next_paths
-        history.append(back_pointers)
-
-    letter_count = len(letters)
-
-    def path_quality(item: tuple[tuple[int, int], int]) -> tuple[float, int]:
-        (suffix, space_count), score = item
-        symbol_count = 1 + letter_count + space_count
-        _, score_with_end_boundary = append_symbol(suffix, symbol_count, space, score)
-        ngram_count = letter_count + space_count + 3 - ngram_size
-        mean_score = score_with_end_boundary / ngram_count if ngram_count > 0 else 0.0
-        return mean_score, -space_count
-
-    state = max(paths.items(), key=path_quality)[0]
-    output: list[str] = []
-    for position in range(letter_count - 1, -1, -1):
-        state, insert_space = history[position][state]
-        output.append(letters[position])
-        if insert_space:
-            output.append(" ")
-    return "".join(reversed(output))
+    from native import spacing
+    breaks = spacing.breaks([alphabet_indices[char] for char in letters], model.scores, model.size,
+                            len(model.alphabet), alphabet_indices[" "])
+    return "".join(" " + char if space else char for char, space in zip(letters, breaks))
 
 
 @lru_cache(maxsize=None)
@@ -398,43 +348,116 @@ def load_ngram_scores(file_path: str | Path = DEFAULT_NGRAM_PATH) -> NgramModel:
     return NgramModel(ngram_size, path)
 
 
-@lru_cache(maxsize=None)
-def _load_model_data(file_path: str, ngram_size: int) -> bytearray | bytes:
-    path = Path(file_path)
-    if path.suffix == ".gz":
-        with gzip.open(path, "rb") as ngram_file:
-            scores = ngram_file.read()
-        expected_size = 26 ** ngram_size
-        if len(scores) != expected_size:
-            raise ValueError(
-                f"Expected {expected_size} binary scores for {ngram_size}-grams in {path}, "
-                f"found {len(scores)}."
-            )
-        return scores
+def _map_table(cache_path: Path, expected_size: int) -> memoryview | None:
+    """Read-only view of a cached table; None when there is none of that size."""
+    try:
+        with open(cache_path, "rb") as table_file:
+            if os.fstat(table_file.fileno()).st_size == expected_size:
+                return memoryview(mmap.mmap(table_file.fileno(), 0, access=mmap.ACCESS_READ))
+    except (OSError, ValueError):
+        pass
+    return None
 
-    expected_size = 26 ** ngram_size
+
+def _shared_table(path: Path, expected_size: int, parts) -> memoryview | None:
+    """The table of the model file ``path``, mapped from N-grams/.cache.
+
+    Every process that maps the file uses the same physical memory, so parallel
+    workers share the processor's last-level cache instead of competing for it
+    with private copies. Mapped read-only: on Windows a copy-on-write mapping
+    would charge the whole table to each process. ``parts()`` gives the table
+    in pieces when the cache does not hold it yet. Safe when several processes
+    do this at once: each writes its own temporary file, and one that cannot
+    move it into place (Windows: another process has the table mapped) uses the
+    file that is there. None when the folder cannot be used (read-only install,
+    full disk): the caller then keeps the table in its own memory."""
     stat = path.stat()
     cache_path = CACHE_DIRECTORY / f"{path.name}.{stat.st_size}.{stat.st_mtime_ns}.bin"
-    try:
-        cached = cache_path.read_bytes()
-        if len(cached) == expected_size:
-            return bytearray(cached)
-    except OSError:
-        pass
-
-    scores = _parse_text_model(path, ngram_size)
-
-    # Parsing the text format costs ~2 s for 5-grams; a raw table loads in ms.
+    table = _map_table(cache_path, expected_size)
+    if table is not None:
+        _remove_stale_tables(path.name, cache_path)
+        return table
+    temporary_path = CACHE_DIRECTORY / f"{cache_path.name}.{os.getpid()}-{secrets.token_hex(4)}.tmp"
+    attempts = 1
     try:
         CACHE_DIRECTORY.mkdir(exist_ok=True)
-        for stale in CACHE_DIRECTORY.glob(f"{glob.escape(path.name)}.*.bin"):
-            stale.unlink(missing_ok=True)
-        temporary_path = cache_path.with_suffix(".tmp")
-        temporary_path.write_bytes(scores)
-        temporary_path.replace(cache_path)
+        _remove_stale_tables(path.name, cache_path)
+        with open(temporary_path, "xb") as table_file:
+            for part in parts():
+                table_file.write(part)
+            table_file.flush()
+            os.fsync(table_file.fileno())
+        attempts = 10
+        os.replace(temporary_path, cache_path)
     except OSError:
-        pass  # Read-only install: just parse every session.
-    return scores
+        pass
+    finally:
+        _remove_file(temporary_path)        # gone already when it was moved into place
+    for attempt in range(attempts):         # Windows: locked for a moment while another process moves its own in
+        if attempt:
+            time.sleep(0.02)
+        table = _map_table(cache_path, expected_size)
+        if table is not None:
+            return table
+    return None
+
+
+def _remove_stale_tables(model_name: str, keep: Path) -> None:
+    """Delete tables made from an earlier version of a model file, and temporary
+    files a stopped process left behind over an hour ago."""
+    name = glob.escape(model_name)
+    for stale in CACHE_DIRECTORY.glob(f"{name}.*.bin"):
+        if stale != keep:
+            _remove_file(stale)
+    for left_over in CACHE_DIRECTORY.glob(f"{name}.*.tmp"):
+        try:
+            if time.time() - left_over.stat().st_mtime > 3600:
+                _remove_file(left_over)
+        except OSError:
+            pass
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass                                # in use by another process (Windows)
+
+
+@lru_cache(maxsize=None)
+def _load_model_data(file_path: str, ngram_size: int) -> bytes | bytearray | memoryview:
+    path = Path(file_path)
+    expected_size = 26 ** ngram_size
+    if path.suffix == ".gz":
+        def unpack(piece=1 << 20):
+            found = 0
+            with gzip.open(path, "rb") as ngram_file:
+                while part := ngram_file.read(piece):
+                    found += len(part)
+                    yield part
+            if found != expected_size:
+                raise ValueError(
+                    f"Expected {expected_size} binary scores for {ngram_size}-grams in {path}, "
+                    f"found {found}."
+                )
+
+        if expected_size >= SHARED_TABLE_BYTES and path.is_relative_to(NGRAM_DIRECTORY):
+            table = _shared_table(path, expected_size, unpack)
+            if table is not None:
+                return table
+        return b"".join(unpack(-1))
+
+    # Parsing the text format costs ~2 s for 5-grams; the raw table maps in ms.
+    parsed = []
+
+    def parse():
+        parsed.append(_parse_text_model(path, ngram_size))
+        return parsed
+
+    table = _shared_table(path, expected_size, parse)
+    if table is not None:
+        return table
+    return parsed[0] if parsed else _parse_text_model(path, ngram_size)
 
 
 def _parse_text_model(path: Path, ngram_size: int) -> bytearray:
@@ -474,7 +497,7 @@ def score_text(
         scores = ngram_scores
         ngram_size = len(next(iter(scores))) if ngram_size is None else ngram_size
 
-    if isinstance(scores, (bytes, bytearray)):
+    if isinstance(scores, (bytes, bytearray, memoryview)):
         codes = text_to_codes(text)
         if len(codes) < ngram_size:
             return float("inf")

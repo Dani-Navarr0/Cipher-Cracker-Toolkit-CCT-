@@ -249,8 +249,8 @@ def configure(first_time=False):
     describe_hardware()
     current = workers()
     print(f"\n  {GREY}Searches run several independent processes at once; each one uses a whole CPU thread "
-          f"while it runs.\n  Using every thread makes the computer sluggish for anything else. Each worker "
-          f"also holds its own\n  copy of the n-gram table (about 12 MB for the default 5-grams, 300 MB for "
+          f"while it runs.\n  Using every thread makes the computer sluggish for anything else. All workers "
+          f"share one\n  n-gram table in memory (about 12 MB for the default 5-grams, 300 MB for "
           f"6-grams).{RESET}\n")
     option(1, f"Light     {options['light']:>3} worker(s)", "(the computer stays fully usable)")
     option(2, f"Balanced  {options['balanced']:>3} worker(s)", "(default)")

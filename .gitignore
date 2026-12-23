@@ -2,7 +2,7 @@
 __pycache__/
 *.py[cod]
 
-# Parsed n-gram tables (rebuilt automatically from N-grams/*.txt)
+# Raw n-gram tables (rebuilt automatically from the models in N-grams)
 N-grams/.cache/
 
 # Native engines are built per machine (python scripts/native_tools.py build)

@@ -27,22 +27,6 @@
  */
 #include "cct_common.h"
 
-/* ngram_scoring.ngram_total without a division per letter: the rolling index
- * drops the oldest letter by subtraction (same integer total as cct_total). */
-static inline int64_t rolling_total(const uint8_t *codes, int n, const uint8_t *scores, int size) {
-    if (n < size || size < 1) return 0;
-    int64_t top = 1;                         /* 26^(size-1): weight of the oldest letter */
-    for (int i = 0; i < size - 1; i++) top *= 26;
-    int64_t index = 0, total = 0;
-    for (int i = 0; i < size - 1; i++) index = index * 26 + codes[i];
-    for (int i = size - 1; i < n; i++) {
-        index = index * 26 + codes[i];
-        total += scores[index];
-        index -= codes[i - size + 1] * top;
-    }
-    return total;
-}
-
 typedef struct {
     const uint8_t *sym;      /* n cipher symbols, alphabet indices 0..m-1 */
     int32_t n, period;
@@ -168,7 +152,7 @@ static double score_general(const PeriodicProblem *p, Work *w) {
             double entropy = 0.0;
             for (int c = 0; c < 26; c++)
                 if (counts[c]) { double q = (double)counts[c] / n; entropy -= q * log2(q); }
-            base = (double)rolling_total(w->text, n, p->scores, p->size) / count * pow(entropy, p->weight);
+            base = (double)cct_total(w->text, n, p->scores, p->size) / count * pow(entropy, p->weight);
         }
         if (p->mode != 3) return base;
     }
@@ -187,7 +171,7 @@ static double score(const PeriodicProblem *p, Work *w) {
         else {
             double entropy = 0.0;
             for (int c = 0; c < 26; c++) if (w->counts[c]) entropy -= w->term[w->counts[c]];
-            base = (double)rolling_total(w->plain, n, p->scores, p->size) / count * pow(entropy, p->weight);
+            base = (double)cct_total(w->plain, n, p->scores, p->size) / count * pow(entropy, p->weight);
         }
         if (p->mode != 3) return base;
     }

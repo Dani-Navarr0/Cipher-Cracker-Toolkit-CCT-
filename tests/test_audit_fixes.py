@@ -75,6 +75,15 @@ class HillTests(unittest.TestCase):
         best = hill.known_plaintext_candidates(cipher, PLAIN[50:74], 3)[0]
         self.assertEqual((best['key_matrix'], best['position']), (self.KEY, 50))
 
+    def test_known_plaintext_with_a_longer_alphabet(self):
+        """29 symbols: only the letters reach the n-gram table, which has no room for the others."""
+        import hill
+        alphabet, key = "ABCDEFGHIJKLMNOPQRSTUVWXYZ.,?", [[3, 3], [2, 5]]
+        plain = "WHERE,WEREYOU?ATTHEHARBOUR,ALLNIGHT.THESHIPSAILEDWITHOUTYOU..."
+        cipher = hill.encrypt_hill(plain, key, alphabet)
+        best = hill.known_plaintext_candidates(cipher, plain[:10], 2, 0, alphabet)[0]
+        self.assertEqual((best['key_matrix'], best['plaintext'][:len(plain)]), (key, plain))
+
     def test_unusable_crib_is_reported(self):
         import hill
         self.assertFalse(hill.crib_is_usable(PLAIN[50:62], 3))   # its 3x3 block matrices are all singular mod 26

@@ -6,7 +6,6 @@ import ctypes
 import native
 
 _i32, _i64, _f64 = ctypes.c_int32, ctypes.c_int64, ctypes.c_double
-_scores_cache = {}
 
 
 def _keyed_chi():
@@ -22,20 +21,8 @@ def _gromark():
 
 
 def _scores_pointer(scores):
-    """A pointer to an n-gram table (bytes or bytearray), cached per table."""
-    key = id(scores)
-    cached = _scores_cache.get(key)
-    if cached is not None and cached[0] is scores:
-        return cached[1]
-    if isinstance(scores, bytearray):
-        buffer = (ctypes.c_uint8 * len(scores)).from_buffer(scores)
-        pointer = ctypes.cast(buffer, ctypes.c_void_p)
-        keep = buffer
-    else:
-        keep = ctypes.c_char_p(scores)
-        pointer = ctypes.cast(keep, ctypes.c_void_p)
-    _scores_cache[key] = (scores, pointer, keep)
-    return pointer
+    """A pointer to an n-gram table (bytes, bytearray or a view of a mapped file)."""
+    return ctypes.c_void_p(native.table_address(scores))
 
 
 def keyed_periodic_chi(counts, period, alphabets, mode, variant, expected):

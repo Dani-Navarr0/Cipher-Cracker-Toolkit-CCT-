@@ -48,7 +48,7 @@ RESULTS = 50             # distinct plaintexts returned by solve()
 # and a 60,000-swap anneal reaches the exact key about half the time.
 ANNEAL_SCREEN = 4000     # screened primers per direction that enter the stage
 ANNEAL_ROUNDS = ((5_000, 0, 400), (20_000, 2, 40), (60_000, 8, 0))
-ANNEAL_JOB = 40          # primers per worker job
+ANNEAL_JOB = 40          # primers per worker job in the first round
 ANNEAL_ITERATIONS = 60_000
 ANNEAL_RESTARTS = 8
 ANNEAL_T_START = 8.0     # temperatures in fitness units (a swap moves it by about 1-10)
@@ -181,11 +181,8 @@ def _fitness_args(fitness):
         raise TypeError("fitness must be an annealing.Fitness (cipher_profile.fitness_function()); "
                         "the C engine computes it from the n-gram table") from None
     fixed = getattr(fitness, "fixed_factor", None)
-    if isinstance(scores, bytearray):
-        keep = (ctypes.c_uint8 * len(scores)).from_buffer(scores)
-    else:
-        keep = ctypes.c_char_p(bytes(scores))
-    return ctypes.cast(keep, _P8), keep, size, weight, -1.0 if fixed is None else float(fixed)
+    from native.fast import _scores_pointer
+    return ctypes.cast(_scores_pointer(scores), _P8), scores, size, weight, -1.0 if fixed is None else float(fixed)
 
 
 def _u8(data):
@@ -371,8 +368,11 @@ def anneal_stage(cipher, ranked, base, plen, run_jobs, rounds=ANNEAL_ROUNDS, see
         if progress:
             progress(f"annealing round {index}/{len(rounds)}: {len(candidates):,} primers, "
                      f"{restarts + 1} x {iterations:,} swaps each")
-        batches = [(cipher, candidates[i:i + ANNEAL_JOB], base, plen, restarts, iterations, seed + index)
-                   for i in range(0, len(candidates), ANNEAL_JOB)]
+        # Later rounds anneal each primer for longer: fewer primers per job, so
+        # that the last round's few candidates still use every worker.
+        job = max(1, ANNEAL_JOB * ANNEAL_ROUNDS[0][0] // max(1, iterations * (restarts + 1)))
+        batches = [(cipher, candidates[i:i + job], base, plen, restarts, iterations, seed + index)
+                   for i in range(0, len(candidates), job)]
         annealed = sorted(run_jobs(_anneal_batch, batches), key=lambda r: -r[0])
         for result in annealed:
             key = (result[1], result[2])

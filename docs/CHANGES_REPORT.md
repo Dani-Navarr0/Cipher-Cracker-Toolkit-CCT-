@@ -30,7 +30,7 @@ The work happened in three stages:
 - **Rolling n-gram index:** one multiply-add per letter instead of one per n-gram character.
 - **Text to letter codes in C:** conversion uses `bytes.translate` instead of a Python character loop.
 - **Model cache:** the parsed text-format model is cached as a binary table in `N-grams/.cache/`. The cache is rebuilt automatically if the source file changes, and the folder is git-ignored.
-- **Word spacing (`add_spaces`):** now uses back-pointers instead of copying the output string at every step. The output is unchanged.
+- **Word spacing (`add_spaces`):** now uses back-pointers instead of copying the output string at every step. The output is unchanged. (Since stage 9 it runs in C: section 13.3.)
 
 ### 2.2 Measured speed-ups (old vs new, same inputs)
 
@@ -505,3 +505,75 @@ The dictionary attacks and the Word Pattern Attack had only an English word list
 Checked: a French text under the Vigenère key LANTERNE: tool 22's dictionary attack now ranks LANTERNE first in a French session (in an English session it ranks LANTERNS, the closest English word, first, as before).
 
 The lists were first built from 100,000-sentence corpora (24,729-48,434 words each) and then from the 1,000,000-sentence versions of the same corpora (78,110-223,154 words; French 28,028 -> 90,731). All 18 lists take 28 MB as text (git stores them compressed, about half). Timing with the largest lists: tool 22's dictionary attack 1.2 s (French) and 3.2 s (Finnish, 223,154 words) against 4.2 s for English; tool 14's dictionary loads in under 0.3 s.
+
+## 13. Stage 9 (2026-12-23): speed
+
+Everything here gives the same results as before; only time and memory change. Figures: development machine (Intel i7-1280P, Windows 11, Python 3.15.3) while other jobs were running on it, so read the ratios rather than the seconds. After updating, build the C engines once more (menu 91): the library version is now 5, and the tools ask for the build until it is done.
+
+### 13.1 C scoring
+
+- **No division per letter.** The n-gram index of a text drops its oldest letter by subtraction instead of a 64-bit modulo (`cct_total`, the column-order, layered and square-key engines), and the entropy factor takes `p log2 p` from a table. The integers and the order of the floating-point operations are unchanged, so results are bit-identical.
+- **Square-key ciphers (`digraphic.c`).** What does not depend on the key is tabulated once per run: which ciphertext coordinates each Bifid or Trifid letter comes from, and which plaintext cells each pair of ciphertext cells gives (Playfair, Four-Square). A trial key then costs only table look-ups, and only the n-grams over changed letters are scored again. The layered engine (tool 61) scores the same way.
+
+| Engine | Speed-up | Engine | Speed-up |
+|---|---|---|---|
+| Playfair (51) | 2.59× | Column orders, every order (44) | 2.26× |
+| Four-Square (52) | 1.96× | Column orders, best k | 2.20× |
+| Bifid (53) | 2.35× | Two-Layer: substitution + transposition | 1.82× |
+| Trifid (53) | 2.76× | Two-Layer: transposition + Vigenère | 1.70× |
+| Hill, row combination (54) | 1.63× | N-gram total, one call | 1.86× |
+| Periodic keys (22-25) | 1.04× (no real change) | Substitution (13) | 1.04× (no real change) |
+
+CPU time, 300 letters, both libraries loaded in one process and called in turn for 12 rounds; median of the per-round ratios.
+
+### 13.2 One n-gram table for all processes (`ngram_scoring.py`)
+
+Every worker process used to hold its own copy of the table, and `.gz` models were unpacked again in each one. The 5- and 6-gram tables of the models in `N-grams/` are now kept unpacked in `N-grams/.cache/` and mapped read-only, so all processes use the same memory.
+
+| Model | Load and read all of it: before | After | Private memory per process: before | After |
+|---|---|---|---|---|
+| 5-grams, default (text, cached) | 28 ms | 26 ms | 11.4 MB | 0.0 MB |
+| 5-grams, `.gz` | 175 ms | 27 ms | 11.2 MB | 0.0 MB |
+| 6-grams, `.gz` | 1,913 ms | 438 ms | 295 MB | 0.6 MB |
+
+Medians of 5 fresh processes. Four processes annealing at once on 5-grams used 19% and 9% less CPU time (two runs of 30 paired rounds; less in 49 of the 60); two processes on 6-grams showed no measurable difference in speed.
+
+- The first use of a model writes its table: 11.9 MB for 5-grams, 309 MB for 6-grams (that first 6-gram load is slower: 2.0 s against 1.1 s in one run). Tables of a changed model file and files left by a stopped process are removed at the next load.
+- Several processes may create a table at once; when the folder cannot be used (read-only install, full disk) the table is loaded into the process's own memory as before.
+- `NgramModel.scores` is a read-only `memoryview` for these models.
+
+### 13.3 Word spacing in C (`scripts/native/spacing.c`)
+
+`ngram_scoring.add_spaces`, which several solvers call on the results they show, now runs in C with the same method (section 2.1) and the same tie rules: about 125-260 times faster by CPU time.
+
+| Letters | Before | After |
+|---|---|---|
+| 100 | 24 ms | 0.13 ms |
+| 400 | 672 ms | 2.9 ms |
+| 800 | 1,781 ms | 6.9 ms |
+| 3,000 | not measured | 109 ms |
+
+At 400 letters the Python version allocated 79.5 MB at its peak; the C version needs 0.4 MB for the way back.
+
+### 13.4 Gromark and GPU tuning
+
+- **Gromark (34):** the last annealing round held its 40 primers in one job, so it ran in a single process. Jobs now shrink as the rounds get longer: CryptoCrack's 78-letter example took 18.6 and 18.6 s instead of 22.3 and 26.2 s with 4 workers, with the same results.
+- **GPU tuning (91):** the first tuning of a GPU no longer times the kernel build, does not repeat a run that takes over a second, and keeps an entry another process wrote meanwhile. The slowest kernel measured (known plaintext on an NVIDIA T550) went from 47.6 to 23.9 s, with the same size chosen.
+
+### 13.5 Fixes
+
+- Hill's known-plaintext attack, called with an alphabet of more than 26 symbols (only possible from Python code, not from the menu), scored codes beyond the n-gram table. It now scores the letters only, and `ngram_total` refuses codes above 25.
+- `tests/test_ngram_scoring.py` failed when it was run alone (import path).
+
+### 13.6 How this stage was checked
+
+- **Old against new library, identical results:** 12 benchmark searches; 1,600 n-gram totals (sizes 2-6, 0-1,000 letters); 7,520 column-order totals over the four layouts; 384 square-key anneals; 8,640 Playfair keyword scores; 930 fractionation decrypts; 300 layered runs. A second, independent review repeated this with its own inputs (1,748 totals, 2,720 column-order searches, 2,832 square-key runs, 960 layered runs) and ran the engines with every buffer placed against protected memory: no access outside a buffer.
+- **Word spacing:** the previous Python function and the C engine gave the same output on 70,140 and, in the review, 72,930 random texts, and on all 19 spacing models.
+- **Tests:** 386 tests (349 before), all passing with none skipped. New: `tests/test_ngram_table_sharing.py`, `tests/test_c_spacing.py` (it keeps the Python version as the reference), a test of the GPU tuning, and the GPU searches at all four work-item sizes. The slow test-only known-plaintext reference is about 4 times faster and returns the same records.
+
+### 13.7 Open
+
+- The exhaustive column-order search still tries all orders; its limits (width 9 in tool 44, 8 in the analyzer) are unchanged.
+- Ctrl+C during that exhaustive search takes effect only when the current width and layout are finished (measured: 0.9 s at width 10 with 100 letters; longer for longer texts), and the results of earlier widths are not shown.
+- Two processes that use an NVIDIA T550 at once with 1 or 16 column orders per work-item stalled for 40 s and more. The searches use the tuned size (512 there), which did not; two sessions tuning the same GPU at the same time could be affected (not tested).
+- Checked on Windows with Python 3.15.3 only.
