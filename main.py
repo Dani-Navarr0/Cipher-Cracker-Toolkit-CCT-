@@ -70,6 +70,7 @@ CATEGORIES = [
         (24, "Porta Cipher", "porta", "Reciprocal 13-alphabet cipher: decrypt, dictionary, annealing"),
         (25, "Gronsfeld Cipher", "Gronsfeld", "Vigenere with a digit key 0-9: exhaustive search or annealing"),
         (26, "Quagmire I-III", "keyword_periodic", "Periodic key on keyword alphabets: every dictionary word"),
+        (27, "Nihilist Substitution", "nihilist", "Added 5x5 coordinates (22-110): finds period, key and square"),
     ]),
     ("3x Aperiodic / long key", [
         (31, "Autokey (Autoclave)", "autoclave", "Recover the primer of an autokey with no word list; decrypt"),
@@ -84,11 +85,14 @@ CATEGORIES = [
         (44, "Column-Order Solver", "permutation_solver", "No key: brute force to width 9, annealing above; 4 layouts"),
         (45, "Keyed & Double Columnar", "columnar_transposition", "Keyword dictionary, double columnar, decrypt with a known key"),
     ]),
-    ("5x Polygraphic & Bifid", [
+    ("5x Squares, boards, Morse", [
         (51, "Playfair Cipher", "playfair", "5x5 digraphs: anneal the square (no key), or dictionary"),
         (52, "Four-Square Cipher", "four_square", "Two keyed squares: decrypt or anneal"),
         (53, "Bifid / Trifid Solver", "fractionation_solver", "Ciphertext only: anneal the square or cube, every period"),
         (54, "Hill Cipher", "hill", "2x2/3x3 matrix: ciphertext-only, known plaintext, decrypt"),
+        (55, "Two-Square Cipher", "two_square", "Horizontal or vertical, both letter orders; solve without key"),
+        (56, "Straddling Checkerboard", "checkerboard", "Digit text of 1- and 2-digit letters, also Monome-Dinome"),
+        (57, "Morse Ciphers", "morse_ciphers", "Morbit, Pollux, Fractionated Morse: solve, decrypt, encrypt"),
     ]),
     ("6x Two layers & cribs", [
         (61, "Two-Layer Solver", "two_layer", "Two stacked layers (sub / trans / Vigenere) solved jointly"),

@@ -308,7 +308,7 @@ def show_candidates(candidates, refs, out: Report, title, limit=5):
         f"(2nd percentile {low:.1f}) and shuffled text (98th percentile "
         f"{refs['shuffled_fitness'].quantile(cp.HIGH_Q):.1f}).{RESET}")
     for rank, candidate in enumerate(candidates[:limit], start=1):
-        verdict = cp.judge(candidate.fitness, refs)
+        verdict = cp.judge(candidate.fitness, candidate.refs or refs)
         out(f"  {rank}. {BOLD}{candidate.method}{RESET} {GREY}{candidate.key}{RESET}")
         out(f"     fitness {YELLOW}{candidate.fitness:.1f}{RESET} {verdict_colour(verdict)}[{verdict}]{RESET}  "
             f"{candidate.plaintext[:width() - 40]}{'...' if len(candidate.plaintext) > width() - 40 else ''}")
@@ -542,13 +542,14 @@ def analyze(raw, reading="auto"):
     if prepared.kind != "symbols":
         title = "5. Instant attacks (Caesar/affine, routes, rail fence, small columnar, periodic by frequencies)"
     else:
-        title = "5. Instant attacks" + (" (numbers as alphabet positions)" if p.numbers else "")
+        kinds = ["numbers as alphabet positions"] * bool(p.numbers) + ["Morbit, Pollux"] * bool(cp.digit_text(prepared))
+        title = "5. Instant attacks" + (f" ({', '.join(kinds)})" if kinds else "")
     if candidates:
         show_candidates(candidates, p.refs, out, title)
         best = candidates[0]
-        if cp.judge(best.fitness, p.refs).startswith("reads"):
+        if cp.judge(best.fitness, best.refs or p.refs).startswith("reads"):
             out(f"\n  {GREEN}{BOLD}Likely solved by {best.method} ({best.key}).{RESET}")
-            with_spaces = spaced(best.plaintext, p.language)
+            with_spaces = best.plaintext if " " in best.plaintext else spaced(best.plaintext, p.language)
             if with_spaces:
                 out(wrap(f"{CYAN}{with_spaces}{RESET}", "  ", "  "))
     else:

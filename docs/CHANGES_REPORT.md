@@ -577,3 +577,103 @@ At 400 letters the Python version allocated 79.5 MB at its peak; the C version n
 - Ctrl+C during that exhaustive search takes effect only when the current width and layout are finished (measured: 0.9 s at width 10 with 100 letters; longer for longer texts), and the results of earlier widths are not shown.
 - Two processes that use an NVIDIA T550 at once with 1 or 16 column orders per work-item stalled for 40 s and more. The searches use the tuned size (512 there), which did not; two sessions tuning the same GPU at the same time could be affected (not tested).
 - Checked on Windows with Python 3.15.3 only.
+
+## 14. Stage 10 (2026-12-23): four new tools
+
+New: **Nihilist Substitution (27)**, **Two-Square (55)**, **Straddling Checkerboard / Monome-Dinome (56)** and **Morse Ciphers (57:** Morbit, Pollux, Fractionated Morse). Each solves without the key, decrypts with a known key and encrypts. Their conventions are those of published worked examples (ACA cipher sheets; Wikipedia for the vertical Two-Square, the straddling checkerboard and the three-digit Nihilist form), which are test vectors in both directions. The C engines must be built once more (library version 6).
+
+All success rates are for planted English texts (sentences of `N-grams/N-gram normalization`), random keys and fixed seeds, on a machine with other jobs running; other languages were not measured.
+
+### 14.1 Two-Square (`scripts/two_square.py`, a new kind in `scripts/native/digraphic.c`)
+
+Horizontal and vertical squares, each with the two ciphertext letters in either order, J = I or an alphabet without Q. A horizontal cipher equals a vertical one with both squares turned on their diagonal and the letters in the other order (tested), so a search can separate two readings, not four. The attack anneals both squares (swap two cells of one square; cooling 3 to 0.1; by default 16 runs of 1,000,000 steps for each reading). Rows and columns are then reordered so that both squares end in as many letters in alphabetical order as possible: when the squares come from keywords this names the form and prints the keyword squares.
+
+| Texts solved out of 8, random squares, reading given | 150 | 200 | 250 | 300 | 400 | 600 | 1,000 letters |
+|---|---|---|---|---|---|---|---|
+| 8 runs of 1,000,000 steps | 0 | 2 | 4 | 7 | 7 | 8 | 8 |
+| 16 runs of 1,000,000 steps | - | 2 | 6 | - | - | - | - |
+| 8 runs of 4,000,000 steps | 2 | 4 | - | - | - | - | - |
+
+Solved = at least 90% of the letters right in the best-scoring run. End to end with the default settings, two separate samples together: 15 of 18 texts of 300 letters and 9 of 9 of 500 solved exactly (18-45 s each on 4 processes in the first sample). From 100 letters a failed search was judged partly English in every case measured (15 of 15); at 80 letters 2 of 8 failed searches and at 60 all 8 were judged to read as English, so the tool refuses texts under 100 letters. The four existing kinds of the engine give bit-identical results to the library before the edit, at 0.98-1.03 of its time.
+
+### 14.2 Nihilist Substitution (`scripts/nihilist.py`)
+
+Reads sums separated by anything or digits in a row, with 100-110 written 00-10 (ACA) or in three digits. Each sum splits into a row sum and a column sum, and the numbers of one key letter must fit in five rows and five columns: in 179 of 180 planted texts (60-300 letters, keys of 5, 8 and 12 letters) only the period and its multiples survived this test. The remaining key coordinates are chosen by the index of coincidence over the 25 cells, and the 25-cell substitution is solved by the engine of tool 13.
+
+| Texts solved out of 8, by key length | 40 | 60 | 80 | 100 | 150 | 200 | 300 letters |
+|---|---|---|---|---|---|---|---|
+| 5 | 2 | 7 | 6 | 8 | 8 | 8 | 8 |
+| 8 | 1 | 5 | 4 | 8 | 8 | 8 | 8 |
+| 12 | 0 | 0 | 6 | 7 | 8 | 8 | 8 |
+| 16 | 0 | 0 | 0 | 3 | 8 | 8 | 8 |
+| 20 | - | - | - | 1 | 8 | 8 | 8 |
+
+Solved as in 14.1, with the default settings (periods 1-20 tried). Every letter was right in 35 of 40 texts at 150 letters, 37 of 40 at 200 and 40 of 40 at 300. Time: 0.7-9.8 s per text in one process.
+
+Eight texts per cell is a small sample, so the review repeated seven cells with 200 texts each (period given):
+
+| Letters | Key length | Solved out of 200 |
+|---|---|---|
+| 60 | 5 | 152 |
+| 80 | 12 | 93 |
+| 100 | 8 | 184 |
+| 100 | 12 | 163 |
+| 150 | 8 | 200 |
+| 150 | 16 | 194 |
+| 150 | 20 | 190 |
+
+Short texts can mislead: all 45 wrong solutions at 40 letters were judged to read as English. The tool warns under 100 numbers.
+
+### 14.3 Straddling checkerboard and Monome-Dinome (`scripts/checkerboard.py`)
+
+A digit string can be cut into symbols once the two row digits are known. The tool cuts it with each of the 45 pairs, drops impossible ones and ranks the rest by the share of two-digit symbols (the true pair was among the first 10 in 960 of 960 planted texts of 60-300 letters). The best 12 pairs are solved with the substitution engine of tool 13 and ranked by fitness.
+
+| Letters | Straddling: right row digits / exact / at least 95% of letters | Monome-Dinome: the same |
+|---|---|---|
+| 30 | 10 / 2 / 2 | 16 / 2 / 4 |
+| 40 | 16 / 6 / 7 | 16 / 2 / 6 |
+| 60 | 20 / 11 / 17 | 19 / 7 / 16 |
+| 80 | 20 / 17 / 19 | 20 / 14 / 20 |
+| 120 | 20 / 15 / 20 | 20 / 17 / 20 |
+| 200 | 20 / 19 / 20 | 20 / 20 / 20 |
+
+Out of 20 texts each. The straddling boards had the letters ETAONRIS on top, the Monome-Dinome boards random letters; a second set of 240 texts with both kinds of board in both styles gave 16-17 of 20 at 60 letters, 19-20 at 80 and 20 at 120 (at least 95% right). Short texts can mislead: at 40 letters 20 of the 40 best results read as English with under 80% of the letters right, at 60 letters 2 of 40, from 80 letters none of 120. The tool warns under 80 letters. Any digit text gets "partly English" here (30 of 30 texts of other kinds), so only "reads as English" counts; the tool says so.
+
+### 14.4 Morse ciphers (`scripts/morse_ciphers.py`, `scripts/native/morse.c`)
+
+One table-driven decoder serves the three ciphers. The fitness is the solvers' own on the decoded letters, times (share of valid groups)^8, so a number in the plaintext or a copying error lowers the score without hiding the key. Morbit (9! = 362,880 keys) and Pollux (3^10 = 59,049) are searched completely; Fractionated Morse is annealed (16 runs of 1,000,000 steps, cooling 5 to 1).
+
+| Letters | Morbit exact (time, all keys) | Pollux exact (time, all keys) | Fractionated Morse exact / at least 95% |
+|---|---|---|---|
+| 10 | 15 of 20 (0.08 s) | 13 of 20 (0.03 s) | not measured |
+| 20 | 20 (0.04 s) | 20 (0.01 s) | not measured |
+| 40 | 20 (0.09 s) | 19 (0.01 s) | not measured |
+| 60 | 20 (0.12 s) | 20 (0.02 s) | 9 / 10 |
+| 80 | not measured | not measured | 16 / 18 |
+| 100 | 20 (0.16 s) | 20 (0.04 s) | 19 / 20 |
+| 150 | not measured | not measured | 20 / 20 |
+| 1,000 | 20 (1.24 s) | 20 (0.44 s) | not measured |
+
+The 16 Fractionated Morse runs took 16-42 s per text in one process. The cipher is chosen from the symbols: letters are Fractionated Morse, a 0 means Pollux, and digits without a 0 are tried as both Morbit and Pollux.
+
+### 14.5 Unknown Cipher Analyzer (1)
+
+- **Digit texts** in a row or in equal groups used to be read only as two-digit or five-digit code numbers. They now also list the checkerboard and Morse tools, and every Morbit and Pollux key is tried at once (texts up to 3,000 digits).
+- **Nihilist:** numbers that are all sums of two coordinates and allow one key coordinate per key place give a "strong" pathway with the key length. None of 200 random texts of such sums passed at any length from 30 to 200 numbers.
+- **Two-Square and Four-Square** are listed when doubled pairs rule out Playfair and no period other than 2 and its multiples stands out: 29 of 60 planted Two-Square texts of 300 letters showed period 2 first and 27 showed none.
+- **Fractionated Morse** is a "long shot" for texts with 24 or more different letters and an IoC of 0.040-0.058, the 2nd to 98th percentile of 300 planted texts at each of 100, 150, 200, 300 and 500 letters. Other ciphers fall in the same range.
+
+### 14.6 How this stage was checked
+
+- **Two independent reviews**, one for each pair of tools, with their own encoders: 7,500 random texts for tools 56 and 57 and 6,400 for tools 27 and 55 agreed with the toolkit in every case. They reported faults that are now fixed, each with a test where one was possible, among them: the letter J could appear in a Nihilist plaintext although the square has none; the Two-Square squares shown for a horizontal form chosen by the user did not decrypt the text; the Nihilist list of periods could leave out the best one; and Ctrl+C waited for searches that were already queued (16.7 and 17.6 s).
+- **Ctrl+C:** the parallel tools 27 and 55-57 now share one runner, `compute.run_jobs`, which hands each worker one job at a time. A real Ctrl+C in a console returned the best result so far in under 0.1 s for tools 27 and 55 with 3 workers.
+- **C engines:** decryption and fitness equal separate Python references; no access outside a buffer with the buffers placed against protected memory (6,000 random cases for `morse.c`, a smaller set with the ciphertext guarded for Two-Square). The older square-key engines give identical results.
+- **Fault injection** in the Two-Square and Nihilist code: 6 of 10 deliberate faults were noticed by the tests. Tests were added, and those four are now noticed, as are six more made by undoing parts of the review's fixes one at a time.
+- **Tests:** 460 tests (386 before), all passing with none skipped, on engines built with the toolkit's own build function. New: `tests/test_two_square.py`, `tests/test_nihilist.py`, `tests/test_checkerboard.py`, `tests/test_morse_ciphers.py`, `tests/test_analyzer_new_tools.py`, `tests/test_compute_jobs.py`.
+
+### 14.7 Open
+
+- **Not included:** ADFGX / ADFGVX, turning grilles and Enigma have no solver.
+- Only English texts were measured. The success rates come from 8-40 texts per table cell unless a larger number is given, so they are rough.
+- Fractionated Morse under 60 letters was not measured. The Two-Square rates rest on 8-18 texts per length.
+- Checked on Windows with Python 3.15.3 only.

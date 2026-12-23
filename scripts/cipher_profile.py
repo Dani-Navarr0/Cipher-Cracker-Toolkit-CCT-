@@ -34,7 +34,9 @@ relabelled letters: the IoC, the adjacent-pair structure and the periodicity
 do not change under a substitution, so they hold for the symbols, while the
 letter frequencies and the n-gram fitness need the real letters and are not
 measured. With more than 26 distinct symbols the text is a homophonic
-substitution or a code: only the IoC over the symbols is measured.
+substitution or a code: only the IoC over the symbols is measured. A text of
+digits is also tested for the ciphers that are written in digits
+(``digit_text``, ``_digit_pathways``).
 """
 import random
 import re
@@ -59,6 +61,10 @@ REFERENCE_SAMPLES = 400
 PERIOD_SAMPLES = 200
 # Shortest text the analysis accepts, in symbols (letters, or every symbol of a symbol reading).
 MIN_LETTERS = 20
+# Longest digit text the instant attacks try every Morbit and Pollux key on.
+MAX_MORSE_DIGITS = 3_000
+# 2nd-98th percentile of planted Fractionated Morse texts (300 each of 100, 150, 200, 300 and 500 letters).
+FRACTIONATED_MORSE_IOC = (0.040, 0.058)
 # A text's digits and signs are taken for clear text (and left out) when they
 # are under this share of its symbols and none is written against a letter.
 CLEAR_TEXT_SHARE = 0.10
@@ -482,6 +488,38 @@ def number_positions(tokens) -> list | None:
     return numbers
 
 
+def digit_text(prepared) -> str | None:
+    """The digits of a text written in digits only, in a row or in equal groups
+    of three or more: such groups are a transmission grouping, so the numbers
+    they form mean nothing. None for any other text."""
+    if prepared.kind != "symbols":
+        return None
+    groups = prepared.tokens.raw.split()
+    if not groups or not all(group.isascii() and group.isdecimal() for group in groups):
+        return None
+    size = len(groups[0])
+    if len(groups) > 1 and (size < 3 or any(len(g) != size for g in groups[:-1]) or len(groups[-1]) > size):
+        return None
+    return "".join(groups)
+
+
+def nihilist_periods(raw: str) -> tuple:
+    """(numbers, periods up to 20) of a text that can be a Nihilist
+    substitution: every number is a sum of two coordinates of a 5x5 square, and
+    for these periods one key coordinate fits every number of each key place (at
+    least three numbers per place). None of 200 random texts of such sums passed at
+    any length from 30 to 200 numbers."""
+    import nihilist
+    try:
+        numbers = nihilist.read_numbers(raw)
+    except ValueError:
+        return [], []
+    if len(numbers) < 30:                    # not measured on shorter texts
+        return numbers, []
+    return numbers, [p for p in range(1, min(nihilist.MAX_PERIOD, len(numbers) // 3) + 1)
+                     if nihilist.key_choices(numbers, p)]
+
+
 # ------------------------------------------------------------------ periodicity
 
 def periodicity(codes, max_period: int, samples: int = PERIOD_SAMPLES, seed: int = 7,
@@ -596,6 +634,7 @@ class Candidate:
     key: str
     plaintext: str
     fitness: float
+    refs: dict | None = None     # references of the plaintext's own length, when it is not the ciphertext's
 
 
 def _best(candidates, top=3):
@@ -627,6 +666,22 @@ def attack_numbers(numbers, fitness) -> list:
         out.append(Candidate("Numbers as letters", f"A = {a}, B = {a + 1}, ... (mod 26)",
                              codes_to_text(plain), fitness(plain)))
     return _best(out)
+
+
+def attack_morse(digits, ngram_path) -> list:
+    """Every Morbit and every Pollux key (native/morse.c; under 2 s for the
+    longest text taken): the best reading of each cipher the digits can be."""
+    import morse_ciphers as mc
+    out = []
+    if not mc.MIN_LETTERS <= len(digits) <= MAX_MORSE_DIGITS:
+        return out
+    for kind in mc.detect(digits):
+        for fitness, key, plain in mc.solve(kind, digits)[:1]:
+            letters = sum(ch in ALPHABET for ch in plain)
+            if letters >= MIN_LETTERS:
+                out.append(Candidate(mc.KINDS[kind].name, f"key {mc.key_text(kind, key, digits)}", plain, fitness,
+                                     references(letters, ngram_path)))
+    return out
 
 
 rail_fence_order = rail_order  # plaintext position of each ciphertext position
@@ -923,11 +978,16 @@ def run_instant_attacks(result: Profile, ngram_path=None) -> list:
     """Keyless and small-keyspace attacks that take seconds, chosen by the profile.
     ``ngram_path``: default the model the profile was scored with. A symbol
     reading gets only the numbers-as-letters attack (when its numbers look like
-    alphabet positions): the others need letters in their alphabet order."""
+    alphabet positions) and, for a text of digits, every Morbit and Pollux key:
+    the others need letters in their alphabet order."""
     ngram_path = str(ngram_path or result.ngram_path or default_ngram_path())
     fitness = _fitness(ngram_path)
     if result.prepared.kind == "symbols":
         result.instant = attack_numbers(result.numbers, fitness) if result.numbers else []
+        digits = digit_text(result.prepared)
+        if digits:
+            result.instant += attack_morse(digits, ngram_path)
+        result.instant.sort(key=lambda c: -c.fitness)
         return result.instant
     codes = result.prepared.codes
     candidates = attack_affine(codes, fitness)
@@ -1122,7 +1182,8 @@ def derive_pathways(p: Profile):
                 [f"{s['distinct']} distinct letters (missing: {s['missing']}), even length, and no letter pair at "
                  f"positions 1-2, 3-4, ... is a doubled letter, which a Playfair never outputs."
                  + (" J missing is typical of a 5x5 square." if "J" in s['missing'] else "")],
-                [("playfair", "Playfair: mode A anneals the square (no key needed)"), ("four_square", "Four-Square: annealing")],
+                [("playfair", "Playfair: mode A anneals the square (no key needed)"), ("four_square", "Four-Square: annealing"),
+                 ("two_square", "Two-Square: annealing, horizontal and vertical (about 300 letters or more)")],
                 [AttackPlan("Playfair square, annealing (several runs in parallel)", ("playfair",), 1_000_000, 8)]))
         else:
             reasons = []
@@ -1133,11 +1194,30 @@ def derive_pathways(p: Profile):
             if s['aligned_doubles']:
                 reasons.append(f"{s['aligned_doubles']} doubled letter pair(s) at positions 1-2, 3-4, ... (Playfair never outputs one)")
             ruled_out.append(("Playfair applied directly", "; ".join(reasons) + "."))
+            # The two letters of a pair come from different squares, which shows as period 2
+            # (in 29 of 60 planted Two-Square texts of 300 letters; 27 showed no period).
+            if (s['distinct'] <= 25 and even and (not f['counts_kept'] or f['ioc_borderline'])
+                    and (not p.period_candidates or 2 in p.period_candidates)):
+                pathways.append(Pathway(
+                    "Digraphic with two squares (Four-Square, Two-Square)", "possible",
+                    [f"{s['distinct']} distinct letters (missing: {s['missing']}) and even length. The "
+                     f"{s['aligned_doubles']} doubled pair(s) at positions 1-2, 3-4, ... rule out Playfair but not "
+                     f"these: about 3-4% of their pairs are doubled."],
+                    [("four_square", "Four-Square: annealing"),
+                     ("two_square", "Two-Square: annealing, horizontal and vertical (about 300 letters or more)")]))
         if s['distinct'] <= 25 and not f['counts_kept']:
             pathways.append(Pathway(
                 "Bifid (Polybius fractionation)", "long shot",
                 [f"{s['distinct']} distinct letters fit a 5x5 square, and fractionation flattens frequencies."],
                 [("fractionation_solver", "Bifid / Trifid Solver: anneal the square for each period")]))
+        low, high = FRACTIONATED_MORSE_IOC
+        if (n >= 120 and s['distinct'] >= 24 and low <= s['ioc'] <= high and not f['letters_english']
+                and not p.period_candidates):
+            pathways.append(Pathway(
+                "Fractionated Morse", "long shot",
+                [f"{s['distinct']} distinct letters and an IoC of {s['ioc']:.4f}: planted Fractionated Morse texts of "
+                 f"100-500 letters gave {low:.3f}-{high:.3f} (2nd-98th percentile), a range other ciphers share."],
+                [("morse_ciphers", "Morse Ciphers: anneal the 26-letter key")]))
         hill_sizes = [m for m in (2, 3, 4) if n % m == 0]
         if hill_sizes and not f['counts_kept']:
             pathways.append(Pathway(
@@ -1152,6 +1232,37 @@ def derive_pathways(p: Profile):
     return pathways, ruled_out
 
 
+def _digit_pathways(p: Profile) -> list:
+    """The ciphers written in digits: Nihilist sums, checkerboards, Morbit, Pollux."""
+    pathways = []
+    numbers, periods = nihilist_periods(p.prepared.tokens.raw)
+    if periods:
+        pathways.append(Pathway(
+            f"Nihilist substitution, key length {periods[0]}", "strong",
+            [f"All {len(numbers)} numbers are sums of two coordinates of a 5x5 square (22-110, or 00-10 for "
+             f"100-110), and with key length {periods[0]} one key coordinate fits every number of each key place"
+             + (f" (also with {', '.join(map(str, periods[1:6]))})" if periods[1:] else "")
+             + ". None of 200 random texts of such sums passed at any length from 30 to 200 numbers."],
+            [("nihilist", "Nihilist Substitution: finds the key and the square")]))
+    digits = digit_text(p.prepared)
+    if digits and not periods:
+        # An odd count, or groups of three or more, cannot be cut into two-digit numbers as written.
+        strength = "strong" if len(digits) % 2 or re.search(r"\s", p.prepared.tokens.raw.strip()) else "possible"
+        pathways.append(Pathway(
+            "Letters as one digit or two (straddling checkerboard, Monome-Dinome)", strength,
+            [f"{len(digits)} digits in a row or in equal groups. In these ciphers a letter takes one or two digits, "
+             f"so the numbers the groups form mean nothing."],
+            [("checkerboard", "Straddling Checkerboard: ranks the row digits, then solves the board")]))
+        pathways.append(Pathway(
+            "Morse code in digits (Morbit, Pollux)", "possible",
+            ["There is no 0, as in Morbit (digits 1-9)." if "0" not in digits else
+             "There is a 0, which Pollux uses and Morbit does not."]
+            + ["Every key of both was tried in the instant attacks: from 20 plaintext letters on, 319 of 320 "
+               "planted texts were solved that way."] * (len(digits) <= MAX_MORSE_DIGITS),
+            [("morse_ciphers", "Morse Ciphers: every key of Morbit and Pollux")]))
+    return pathways
+
+
 def _symbol_pathways(p: Profile):
     """Pathways for a symbol reading: from the statistics a substitution does
     not change (IoC, adjacent pairs, periodicity) for at most 26 symbols, from
@@ -1160,7 +1271,7 @@ def _symbol_pathways(p: Profile):
     s, r, f, n = p.stats, p.refs, p.flags, p.length
     lang = language_name(r['language'])
     k = p.prepared.alphabet_size
-    pathways, ruled_out = [], []
+    pathways, ruled_out = _digit_pathways(p), []
     relabelled = "Two-Layer Solver, on the relabelled letters (the analyzer shows them when it opens a tool)"
 
     if k > 26:

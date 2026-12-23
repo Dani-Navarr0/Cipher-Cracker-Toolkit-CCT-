@@ -117,6 +117,32 @@ def workers(jobs=None) -> int:
     return max(1, min(chosen, jobs)) if jobs else chosen
 
 
+def run_jobs(function, jobs, report=lambda results: None) -> list:
+    """[function(job)] in job order, computed in workers() processes.
+    ``report(results so far)`` is called after each job. Ctrl+C ends the search
+    with the results there are: the running jobs end too (the C engines'
+    wrappers return their best key so far) and the others are not started. Jobs
+    are handed over one per worker, as a pool cannot cancel one it has queued,
+    and one worker is a process too: here the wrapper would take the Ctrl+C for
+    its own run and the next run would start."""
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    count, results, futures, running = workers(len(jobs)), [], [], set()
+    with ProcessPoolExecutor(max_workers=count) as pool:
+        try:
+            while len(results) < len(jobs):
+                while len(running) < count and len(futures) < len(jobs):
+                    futures.append(pool.submit(function, jobs[len(futures)]))
+                    running.add(futures[-1])
+                # a short timeout: on Windows, Ctrl+C is only seen between waits
+                finished, running = wait(running, timeout=0.25, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    results.append(future.result())
+                    report(results)
+        except KeyboardInterrupt:
+            print(f"\n{YELLOW}Interrupted; showing the best result so far.{RESET}")
+    return [future.result() for future in futures if not future.exception()]
+
+
 def apply_priority(priority=None):
     """Set this process's priority. Child processes started afterwards (the
     search workers) inherit 'below normal' on Windows and the nice value on POSIX."""

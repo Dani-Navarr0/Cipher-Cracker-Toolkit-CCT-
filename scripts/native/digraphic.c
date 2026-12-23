@@ -1,4 +1,4 @@
-/* Square-key ciphers: Playfair, Four-square, Bifid/Trifid (fractionation).
+/* Square-key ciphers: Playfair, Four-square, Two-Square, Bifid/Trifid (fractionation).
  *
  * Whole simulated-annealing runs over the key square(s), with the toolkit's
  * fitness (cct_fitness: mean n-gram score x letter_entropy^weight, entropy
@@ -14,12 +14,12 @@
 #include "cct_common.h"
 
 #define DG_MAXSYM 36
-enum { DG_PLAYFAIR = 0, DG_FOURSQUARE = 1, DG_FRACTION = 2 };
+enum { DG_PLAYFAIR = 0, DG_FOURSQUARE = 1, DG_FRACTION = 2, DG_TWOSQUARE = 3 };
 
 /* The cipher being attacked (mirrored by native/digraphic.py). */
 typedef struct {
-    int32_t kind;            /* DG_PLAYFAIR, DG_FOURSQUARE or DG_FRACTION */
-    int32_t n;               /* cipher symbols (Playfair/Four-square: even) */
+    int32_t kind;            /* DG_PLAYFAIR, DG_FOURSQUARE, DG_FRACTION or DG_TWOSQUARE */
+    int32_t n;               /* cipher symbols (pair ciphers: even) */
     const uint8_t *cipher;   /* symbol indices 0..nsym-1 */
     int32_t period;          /* fractionation block length (0 = whole text) */
     int32_t dims, side;      /* fractionation: 2/5 (Bifid) or 3/3 (Trifid) */
@@ -31,7 +31,8 @@ typedef struct {
 } DgCipher;
 
 /* Resumable annealing state. Keys are cell -> symbol (Four-square: [0] the
- * top-right square, [1] the bottom-left square). */
+ * top-right square, [1] the bottom-left square; Two-Square: [0] the top square,
+ * [1] the bottom square). */
 typedef struct {
     uint8_t current[2][DG_MAXSYM];
     uint8_t best[2][DG_MAXSYM];
@@ -46,7 +47,7 @@ typedef struct {
     uint8_t *plain, *az, *trial, *seq;   /* az: letters of the accepted key; trial: of the proposed key */
     int32_t *differ;                     /* positions where trial and az differ */
     int32_t *where;                      /* fractionation: fraction_sources() */
-    uint8_t (*pair)[2];                  /* Playfair, Four-square: pair_table() */
+    uint8_t (*pair)[2];                  /* the pair ciphers: pair_table() */
     uint8_t *win, *trial_win;            /* n-gram score of each window of az / trial (full rescore) */
     int32_t full;                        /* the trial was rescored in full (trial_win is valid) */
     int32_t *changed, nchanged;          /* windows whose trial score differs ... */
@@ -57,7 +58,7 @@ typedef struct {
     double *term;                        /* term[k] = p log2 p with p = k / n */
 } DgWork;
 
-static int dg_keys(const DgCipher *c) { return c->kind == DG_FOURSQUARE ? 2 : 1; }
+static int dg_keys(const DgCipher *c) { return c->kind == DG_FOURSQUARE || c->kind == DG_TWOSQUARE ? 2 : 1; }
 
 /* ---- decryption. What does not depend on the key (which coordinates or cells a
  * letter comes from) is tabulated once per run, so a trial key costs only table
@@ -98,7 +99,9 @@ static void fraction_decrypt(const uint8_t *cipher, int32_t n, int32_t dims, int
 /* pair[a * dim * dim + b]: the two plaintext cells of a ciphertext pair whose letters
  * are in cells a and b. Playfair: same row, the letters to the left; same column, the
  * letters above; otherwise the rectangle's other corners. Four-square (a in the
- * top-right square, b in the bottom-left): cells of the plain squares. */
+ * top-right square, b in the bottom-left): cells of the plain squares. Two-Square (a in
+ * the top square, b in the bottom one): the same corners, the first in the top square,
+ * the second in the bottom one. The other forms are read this way too (two_square.py). */
 static void pair_table(int32_t kind, int dim, uint8_t (*pair)[2]) {
     for (int a = 0; a < dim * dim; a++)
         for (int b = 0; b < dim * dim; b++) {
@@ -156,11 +159,31 @@ static void dg_work_free(DgWork *w) {
     free(w->differ); free(w->where); free(w->pair);
 }
 
+/* Two-Square: as Four-square, but each plaintext letter comes from its own key square.
+ * A function of its own, called on a branch marked unlikely: written into dg_decrypt it
+ * slowed the other kinds by 1-3% (measured in CPU cycles). */
+static __attribute__((noinline)) void twosquare_decrypt(DgWork *w, uint8_t keys[2][DG_MAXSYM], int letters,
+                                                        uint8_t *out) {
+    const DgCipher *c = w->c;
+    uint8_t grid[2][DG_MAXSYM];
+    for (int k = 0; k < 2; k++)
+        for (int cell = 0; cell < c->nsym; cell++) {
+            w->pos[k][keys[k][cell]] = (uint8_t)cell;
+            grid[k][cell] = letters ? c->to_az[keys[k][cell]] : keys[k][cell];
+        }
+    for (int32_t i = 0; i + 1 < c->n; i += 2) {
+        const uint8_t *cells = w->pair[w->pos[0][c->cipher[i]] * c->nsym + w->pos[1][c->cipher[i + 1]]];
+        out[i] = grid[0][cells[0]];
+        out[i + 1] = grid[1][cells[1]];
+    }
+}
+
 /* Decrypt with keys into `out`: letter codes 0-25, or the plaintext symbols. */
 static void dg_decrypt(DgWork *w, uint8_t keys[2][DG_MAXSYM], int letters, uint8_t *out) {
     const DgCipher *c = w->c;
+    if (__builtin_expect(c->kind == DG_TWOSQUARE, 0)) { twosquare_decrypt(w, keys, letters, out); return; }
     uint8_t grid[DG_MAXSYM];                 /* what a plaintext cell stands for */
-    int nkeys = dg_keys(c);
+    int nkeys = c->kind == DG_FOURSQUARE ? 2 : 1;
     for (int k = 0; k < nkeys; k++)
         for (int cell = 0; cell < c->nsym; cell++) w->pos[k][keys[k][cell]] = (uint8_t)cell;
     for (int cell = 0; cell < c->nsym; cell++) {
@@ -279,7 +302,7 @@ static inline void dg_pair(Rng *r, int count, int *i, int *j) {
 static void dg_move(const DgCipher *c, uint8_t keys[2][DG_MAXSYM], Rng *r) {
     int i, j;
     if (c->kind != DG_PLAYFAIR) {
-        int k = c->kind == DG_FOURSQUARE ? rng_below(r, 2) : 0;
+        int k = dg_keys(c) == 2 ? rng_below(r, 2) : 0;
         dg_pair(r, c->nsym, &i, &j);
         uint8_t t = keys[k][i]; keys[k][i] = keys[k][j]; keys[k][j] = t;
         return;
@@ -386,7 +409,7 @@ EXPORT double cct_dg_polish(const DgCipher *c, int32_t max_rounds, DgState *st) 
     return score;
 }
 
-/* One-shot: fitness of key0 (and key1 for Four-square); the plaintext symbols
+/* One-shot: fitness of key0 (and key1 for Four-square and Two-Square); the plaintext symbols
  * go to `out` when it is not NULL. */
 EXPORT double cct_dg_score(const DgCipher *c, const uint8_t *key0, const uint8_t *key1, uint8_t *out) {
     DgWork w;

@@ -1,5 +1,5 @@
 """Python wrappers for the square-key engines (digraphic.c, digraphic_hill.c):
-Playfair / Four-square / Bifid-Trifid annealing, the Playfair keyword scorer
+Playfair / Four-square / Two-Square / Bifid-Trifid annealing, the Playfair keyword scorer
 and the Hill row attack. Every function raises native.NativeUnavailable when
 the C library is not built (there is no Python fallback).
 
@@ -12,7 +12,7 @@ import random
 import native
 from native.fast import _scores_pointer
 
-PLAYFAIR, FOURSQUARE, FRACTION = 0, 1, 2
+PLAYFAIR, FOURSQUARE, FRACTION, TWOSQUARE = 0, 1, 2, 3
 MAXSYM = 36
 CHUNK = 100_000
 
